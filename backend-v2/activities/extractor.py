@@ -379,6 +379,11 @@ async def extractor_activity(document_id: str, file_path: str, doc_type: str) ->
             field_confidences=field_confidences,
         )
 
+        # Cropped photo/signature go to disk and travel as references — the
+        # workflow engine rejects step results over 2 MB (utils/payload_blobs.py).
+        from utils.payload_blobs import stash_images
+        stash_images(document_id, normalized_extracted, raw_extracted)
+
         logger.info(f"[Document {document_id}] Normalized fields from extractor: {normalized_extracted}")
         return {
             "fields": normalized_extracted,

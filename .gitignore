@@ -62,3 +62,11 @@ backend-v2/doc_workflow.db-wal
 
 # TLS keys, the private CA and Let's Encrypt state from setup-https.sh.
 /certs/
+
+# Secrets — every .env in the repo (API keys, agent ids). Templates stay tracked.
+.env
+**/.env
+!**/.env.example
+
+# Frontend dependencies
+node_modules/

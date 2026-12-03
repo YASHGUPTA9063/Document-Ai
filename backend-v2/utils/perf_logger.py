@@ -50,6 +50,11 @@ def wrap_timing(func, category: str, name: str):
             status = "completed"
             logger.info(f"[PERF] [{category.upper()}_START] {name} started")
             try:
+                if category == "activity":
+                    # Bind (document, step) so per-step model overrides apply.
+                    from platform_core.step_options import activity_scope
+                    with activity_scope(name, args, kwargs):
+                        return await func(*args, **kwargs)
                 return await func(*args, **kwargs)
             except BaseException:
                 status = "failed"
@@ -66,6 +71,10 @@ def wrap_timing(func, category: str, name: str):
             status = "completed"
             logger.info(f"[PERF] [{category.upper()}_START] {name} started")
             try:
+                if category == "activity":
+                    from platform_core.step_options import activity_scope
+                    with activity_scope(name, args, kwargs):
+                        return func(*args, **kwargs)
                 return func(*args, **kwargs)
             except BaseException:
                 status = "failed"

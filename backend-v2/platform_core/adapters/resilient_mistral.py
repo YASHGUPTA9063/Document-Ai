@@ -238,6 +238,12 @@ def _wrap_callable(
     breaker = _get_breaker(surface, config.threshold, config.recovery)
     policy = config.policy()
 
+    # Per-step model / reasoning overrides (Settings → Pipeline & Models).
+    # See platform_core/step_options.py. Keyword-only calls are the only shape
+    # the activities use; anything else passes through untouched.
+    is_agent_call = surface == "agents" and method_name in ("complete", "complete_async")
+    is_ocr_call = surface == "ocr" and method_name in ("process", "process_async")
+
     def _guard_open() -> None:
         if breaker.is_open:
             raise CircuitOpenError(
@@ -252,6 +258,12 @@ def _wrap_callable(
 
             async def _attempt():
                 try:
+                    if not args and is_agent_call:
+                        from platform_core import step_options
+                        return await step_options.call_agent_async(func, kwargs)
+                    if not args and is_ocr_call:
+                        from platform_core import step_options
+                        return await func(**step_options.prepare_ocr_kwargs(kwargs))
                     return await func(*args, **kwargs)
                 except Exception as exc:
                     if _is_transient(exc):
@@ -279,6 +291,12 @@ def _wrap_callable(
 
         def _attempt():
             try:
+                if not args and is_agent_call:
+                    from platform_core import step_options
+                    return step_options.call_agent_sync(func, kwargs)
+                if not args and is_ocr_call:
+                    from platform_core import step_options
+                    return func(**step_options.prepare_ocr_kwargs(kwargs))
                 return func(*args, **kwargs)
             except Exception as exc:
                 if _is_transient(exc):
@@ -324,7 +342,10 @@ class ResilientMistralClient:
     ):
         from mistralai.client import Mistral
 
-        self._client = client if client is not None else Mistral(api_key=api_key)
+        if client is None:
+            from config import settings
+            client = Mistral(api_key=api_key, server_url=settings.MISTRAL_BASE_URL)
+        self._client = client
         self._config = _ResilienceConfig(
             max_retries=max_retries,
             base_delay=base_delay,

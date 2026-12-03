@@ -76,27 +76,35 @@ async def validator_activity(
         
         json_data = json.dumps(prompt_data)
 
-        # Use imported tools schema
+        # Speed: the schema is local data, so it goes straight into the prompt.
+        # Asking the agent to fetch it through the `get_validation_schema` tool
+        # cost a whole extra model round-trip on every document. The tool loop
+        # below is kept only as a fallback in case the agent still calls it.
         tools = VALIDATOR_TOOLS
+        schema_fields = get_template_fields(doc_type) or []
+        schema_json = json.dumps({"fields": schema_fields})
 
         today = datetime.date.today().isoformat()
         prompt = (
             f"You are the Validator Agent. Today's date is {today}.\n"
             f"We have extracted data from a document of type '{doc_type}'.\n"
-            f"First, call the `get_validation_schema` tool with doc_type: '{doc_type}' to load the target schema.\n"
-            f"Then validate this extracted JSON data against that schema:\n"
+            f"The validation schema for '{doc_type}' is already provided below — do NOT call any tool to fetch it.\n"
+            f"SCHEMA:\n{schema_json}\n\n"
+            f"Validate this extracted JSON data against that schema:\n"
             f"{json_data}\n\n"
-            f"CRITICAL: If the `get_validation_schema` tool returns an empty list or indicates no template schema is configured, "
+            f"CRITICAL: If the schema's field list is empty (no template configured), "
             f"use your own intelligence to validate that the extracted data is logical, consistent, and free of obvious OCR/parsing errors "
             f"for a document of type '{doc_type}'. Ensure date logic sequence (e.g. expiration/validation date is not prior to issue or creation date).\n\n"
-            f"Output a JSON object matching exactly this schema:\n"
+            f"Output ONLY a JSON object matching exactly this schema:\n"
             f"{{\n"
             f"  \"is_valid\": bool,\n"
             f"  \"validation_errors\": list of strings,\n"
-            f"  \"validated_data\": dict\n"
+            f"  \"corrections\": dict\n"
             f"}}\n\n"
-            f"IMPORTANT: Do not modify the casing, date formatting, number styles, or custom format rules present in the extracted data. "
-            f"Keep the values in 'validated_data' formatted exactly as they are in the extracted data.\n\n"
+            f"'corrections' holds ONLY the fields whose value must change, as field_key: corrected_value. "
+            f"It is normally empty ({{}}). Do NOT repeat unchanged fields — the extracted data is kept as-is for every field "
+            f"not listed in 'corrections'.\n\n"
+            f"IMPORTANT: Do not modify the casing, date formatting, number styles, or custom format rules present in the extracted data.\n\n"
             f"IMPORTANT: Only flag a field as missing or empty if it is explicitly marked as '\"required\": true' in the schema. "
             f"Do NOT flag optional fields that are empty or null — they are expected to be blank sometimes. "
             f"Do NOT invent conditional required rules (e.g. 'required when mandate_type is CREATE'). "
@@ -119,10 +127,11 @@ async def validator_activity(
         messages = [{"role": "user", "content": prompt}]
 
         logger.info(f"[Document {document_id}] Calling Validator Agent ({settings.VALIDATOR_AGENT_ID})")
+        # JSON mode up front, so a prose answer no longer costs a third call.
         response = await client.agents.complete_async(
             agent_id=settings.VALIDATOR_AGENT_ID,
             messages=messages,
-            tools=tools
+            response_format={"type": "json_object"},
         )
 
         message = response.choices[0].message
@@ -166,7 +175,8 @@ async def validator_activity(
             response = await client.agents.complete_async(
                 agent_id=settings.VALIDATOR_AGENT_ID,
                 messages=messages,
-                tools=tools
+                tools=tools,
+                response_format={"type": "json_object"},
             )
             message = response.choices[0].message
 
@@ -184,7 +194,7 @@ async def validator_activity(
                     "{\n"
                     "  \"is_valid\": bool,\n"
                     "  \"validation_errors\": [],\n"
-                    "  \"validated_data\": {}\n"
+                    "  \"corrections\": {}\n"
                     "}"
                 )
             })
@@ -255,7 +265,17 @@ async def validator_activity(
 
             parsed["is_valid"] = True
 
-        validated_data = parsed.get("validated_data", prompt_data)
+        # The model now returns only the fields it corrects; everything else is
+        # the extracted data unchanged. A full `validated_data` (older agent
+        # behaviour) is still honoured if the model sends one.
+        if isinstance(parsed.get("validated_data"), dict):
+            validated_data = parsed["validated_data"]
+        else:
+            validated_data = dict(prompt_data)
+            corrections = parsed.get("corrections")
+            if isinstance(corrections, dict) and corrections:
+                logger.info(f"[Document {document_id}] Validator corrected fields: {list(corrections)}")
+                validated_data.update(corrections)
         logger.info(f"[Document {document_id}] Validated fields from validator: {validated_data}")
         
         # Re-inject the massive base64 strings so they are saved to the database

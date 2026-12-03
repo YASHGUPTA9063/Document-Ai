@@ -36,7 +36,8 @@ class MistralVision(VisionProvider):
     """
 
     def __init__(self, api_key: str, model: str = "pixtral-large-latest"):
-        self._client = Mistral(api_key=api_key)
+        from config import settings
+        self._client = Mistral(api_key=api_key, server_url=settings.MISTRAL_BASE_URL)
         self._model = model
         logger.info(f"[MistralVision] Initialized with model={model}")
 

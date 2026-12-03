@@ -80,6 +80,16 @@ async def start_document_run(
     execution_id = _execution_id("doc", document_id)
     workflow_identifier = _resolve_document_workflow()
 
+    # Per-step on/off map, frozen for this document (Settings → Pipeline &
+    # Models, or the per-upload override). A document without a snapshot —
+    # KYC/claim uploads, retries of older documents — takes the saved settings.
+    try:
+        from utils.pipeline_config import ensure_snapshot, workflow_input
+        pipeline = workflow_input(ensure_snapshot(document_id))
+    except Exception as e:
+        logger.warning("[Dispatch] No pipeline config for %s, running every step: %s", document_id, e)
+        pipeline = None
+
     logger.info(
         "[Dispatch] Starting %s for document %s (execution_id=%s, deployment=%s)",
         workflow_identifier, document_id, execution_id, settings.DEPLOYMENT_NAME,
@@ -96,6 +106,7 @@ async def start_document_run(
                 "preclassified_doc_type": preclassified_doc_type,
                 "preclassified_confidence": preclassified_confidence,
                 "preclassified_reasoning": preclassified_reasoning,
+                "pipeline": pipeline,
             },
             deployment_name=settings.DEPLOYMENT_NAME,
             execution_id=execution_id,

@@ -7,10 +7,15 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"), override=True)
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import Field, ValidationError, field_validator
+from pydantic import AliasChoices, Field, ValidationError, field_validator
 
 class Settings(BaseSettings):
-    MISTRAL_API_KEY: str = Field(..., description="Mistral API Key")
+    # Accepts either MISTRAL_API_KEY=... or api_key="..." in .env
+    MISTRAL_API_KEY: str = Field(..., description="Mistral API Key",
+                                 validation_alias=AliasChoices("MISTRAL_API_KEY", "api_key"))
+    # Accepts either MISTRAL_BASE_URL=... or base_url="..." in .env
+    MISTRAL_BASE_URL: str = Field("https://api.mistral.ai", description="Mistral API base URL",
+                                  validation_alias=AliasChoices("MISTRAL_BASE_URL", "base_url"))
     STORAGE_DIR: str = Field("./storage", description="Directory for file storage")
     DATABASE_URL: str = Field("sqlite+aiosqlite:///./doc_workflow.db", description="Database URL")
     APP_HOST: str = Field("0.0.0.0", description="FastAPI host")
@@ -167,6 +172,14 @@ except ValidationError as e:
     print(e)
     import sys
     sys.exit(1)
+
+# Publish the resolved values under the names other components read:
+#   MISTRAL_API_KEY -> platform.yaml "${MISTRAL_API_KEY}" and the mistralai.workflows SDK
+#   SERVER_URL      -> mistralai.workflows SDK (WorkerConfig.server_url)
+settings.MISTRAL_BASE_URL = settings.MISTRAL_BASE_URL.rstrip("/")
+os.environ["MISTRAL_API_KEY"] = settings.MISTRAL_API_KEY
+os.environ["MISTRAL_BASE_URL"] = settings.MISTRAL_BASE_URL
+os.environ["SERVER_URL"] = settings.MISTRAL_BASE_URL
 
 
 # ─── Mistral Studio agent binding ────────────────────────────────────────────

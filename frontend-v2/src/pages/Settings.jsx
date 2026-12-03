@@ -1,10 +1,12 @@
 import { useState, useEffect } from 'react';
 import { useApp } from '../store/AppStore';
-import { getNormConfig, saveNormConfig, getClassificationConfig, saveClassificationConfig, getVllmSettings, saveVllmSettings, getSplitSettings, saveSplitSettings, getChecklistSettings, saveChecklistSettings } from '../api/client';
+import { getNormConfig, saveNormConfig, getClassificationConfig, saveClassificationConfig, getVllmSettings, saveVllmSettings, getSplitSettings, saveSplitSettings, getChecklistSettings, saveChecklistSettings, getPipelineSettings, savePipelineSettings, getPipelineCatalog } from '../api/client';
+import { PipelineConfigEditor } from '../components/ui/PipelineConfigEditor';
 import {
   Settings as SettingsIcon, SlidersHorizontal, BarChart3,
   CheckCircle2, Circle, ChevronRight, Zap, Eye, ShieldCheck,
   Palette, Info, RotateCcw, Save, Tag, Trash2, Plus, Bot, ToggleLeft, ToggleRight, Scissors, ListChecks,
+  Workflow, RefreshCw,
 } from 'lucide-react';
 
 /* ─────────────────────────────────────────────────────────────
@@ -17,6 +19,7 @@ const NAV = [
   { id: 'classification', label: 'Classification Types', icon: Tag,          desc: 'Supported document types' },
   { id: 'splitting',      label: 'Document Splitting',   icon: Scissors,     desc: 'Multi-document packet handling' },
   { id: 'checklist',      label: 'Document Checklist',   icon: ListChecks,   desc: 'Types that skip the checklist' },
+  { id: 'pipeline',       label: 'Pipeline & Models',    icon: Workflow,     desc: 'Steps, models & reasoning' },
   // { id: 'vllm',           label: 'vLLM Fallback',        icon: Bot,          desc: 'Re-extract low-confidence fields' },
 ];
 
@@ -1619,6 +1622,153 @@ function VllmSection({ toast }) {
 /* ─────────────────────────────────────────────────────────────
    MAIN SETTINGS COMPONENT
 ───────────────────────────────────────────────────────────── */
+
+/* ─────────────────────────────────────────────────────────────
+   Pipeline & Models — per-step on/off, model and reasoning
+───────────────────────────────────────────────────────────── */
+function PipelineSection({ toast }) {
+  const [config, setConfig] = useState(null);     // { apply_to_all, steps }
+  const [saved, setSaved] = useState(null);       // last saved, for "unsaved" + reset
+  const [catalog, setCatalog] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [cfg, cat] = await Promise.all([getPipelineSettings(), getPipelineCatalog()]);
+        if (active) { setConfig(cfg); setSaved(cfg); setCatalog(cat); setLoading(false); }
+      } catch (err) {
+        if (active) { toast(err.message || 'Failed to load pipeline settings', 'error'); setLoading(false); }
+      }
+    })();
+    return () => { active = false; };
+  }, [toast]);
+
+  const dirty = config && saved && JSON.stringify(config) !== JSON.stringify(saved);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const result = await savePipelineSettings(config);
+      setConfig(result); setSaved(result);
+      toast('Pipeline settings saved ✓ — applies to new uploads', 'success');
+    } catch (err) {
+      toast(err.message || 'Failed to save pipeline settings', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRefreshModels = async () => {
+    setRefreshing(true);
+    try {
+      setCatalog(await getPipelineCatalog(true));
+      toast('Model list refreshed from Mistral', 'success');
+    } catch (err) {
+      toast(err.message || 'Could not refresh models', 'error');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleDefaults = () => {
+    const steps = {};
+    catalog.steps.forEach((st) => {
+      steps[st.key] = {
+        enabled: st.key === 'preprocessing' ? Boolean(config.steps.preprocessing?.enabled) : true,
+        model: '', reasoning_effort: '', ocr_model: '',
+      };
+    });
+    setConfig({ ...config, steps });
+  };
+
+  if (loading) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 300, color: 'var(--muted)' }}>
+        <div style={{ fontSize: 13, fontWeight: 500 }}>Loading pipeline settings...</div>
+      </div>
+    );
+  }
+  if (!config || !catalog) {
+    return <div style={{ fontSize: 13, color: 'var(--muted)' }}>Pipeline settings are unavailable.</div>;
+  }
+
+  const btn = (primary) => ({
+    all: 'unset', cursor: 'pointer',
+    display: 'inline-flex', alignItems: 'center', gap: 6,
+    padding: '8px 14px', borderRadius: 8, fontSize: 12, fontWeight: 600,
+    border: primary ? '1px solid var(--accent)' : '1px solid var(--border)',
+    background: primary ? 'var(--accent)' : 'var(--card-alt)',
+    color: primary ? 'white' : 'var(--text-dim)',
+  });
+
+  return (
+    <div>
+      <SectionHeader
+        icon={Workflow}
+        label="Pipeline & Models"
+        desc="Switch steps on or off, and choose the model and reasoning level for each"
+        color="#7c3aed"
+      />
+
+      <InfoCallout>
+        Steps run top to bottom in this fixed order. <strong>Required</strong> steps
+        cannot be switched off because later steps depend on them. Each step only lists
+        models that can do its job — vision models where the page image is read, OCR
+        models for text reading. <strong>Reasoning</strong> appears only for models that
+        support it — lower is faster, higher is more thorough. Models differ in which levels they accept; an unsupported level is swapped for the nearest one the model takes. Changes apply to new uploads —
+        documents already processing keep the settings they started with.
+      </InfoCallout>
+
+      {/* Scope */}
+      <label style={{
+        display: 'flex', alignItems: 'flex-start', gap: 10, cursor: 'pointer',
+        padding: '12px 14px', borderRadius: 10, margin: '6px 0 18px',
+        border: `1.5px solid ${config.apply_to_all ? 'var(--accent)' : 'var(--border)'}`,
+        background: config.apply_to_all ? 'var(--accent-dim)' : 'var(--card-alt)',
+      }}>
+        <input
+          type="checkbox"
+          checked={config.apply_to_all}
+          onChange={(e) => setConfig({ ...config, apply_to_all: e.target.checked })}
+          style={{ marginTop: 2, accentColor: 'var(--accent)' }}
+        />
+        <div>
+          <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text)' }}>Apply these settings to all uploads</div>
+          <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2, lineHeight: 1.45 }}>
+            {config.apply_to_all
+              ? 'Every upload uses the settings below automatically.'
+              : 'The Upload page will show this panel so you can choose per upload, starting from the settings below. KYC and claim uploads use the settings below.'}
+          </div>
+        </div>
+      </label>
+
+      <PipelineConfigEditor
+        steps={config.steps}
+        catalog={catalog}
+        onChange={(steps) => setConfig({ ...config, steps })}
+        disabled={saving}
+      />
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 20, flexWrap: 'wrap' }}>
+        <button style={btn(true)} onClick={handleSave} disabled={saving}>
+          <Save size={13} /> {saving ? 'Saving…' : 'Save pipeline settings'}
+        </button>
+        <button style={btn(false)} onClick={handleDefaults} disabled={saving}>
+          <RotateCcw size={12} /> Reset steps to defaults
+        </button>
+        <button style={btn(false)} onClick={handleRefreshModels} disabled={refreshing}>
+          <RefreshCw size={12} /> {refreshing ? 'Refreshing…' : 'Refresh model list'}
+        </button>
+        {dirty && <span style={{ fontSize: 11.5, color: 'var(--warning, #b45309)', fontWeight: 600 }}>Unsaved changes</span>}
+      </div>
+    </div>
+  );
+}
+
 export function Settings() {
   const [activeNav, setActiveNav] = useState('confidence');
 
@@ -1795,6 +1945,10 @@ export function Settings() {
 
           {activeSection === 'checklist' && (
             <ChecklistSection toast={toast} />
+          )}
+
+          {activeSection === 'pipeline' && (
+            <PipelineSection toast={toast} />
           )}
 
           {activeSection === 'classification' && (

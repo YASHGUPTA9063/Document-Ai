@@ -73,13 +73,44 @@ def _row_dict(row: LibraryDocument) -> dict:
 
 # ─── Library resolution ──────────────────────────────────────────────────────
 
+async def _list_libraries_raw(name: str) -> list[dict]:
+    """
+    GET /v1/libraries without the SDK's response model.
+
+    The installed SDK requires a `pagination` object in this response; the API
+    can return it as null, which the SDK rejects ("Response validation failed …
+    body.pagination"). Reading the JSON directly sidesteps that.
+    """
+    import httpx
+    url = f"{settings.MISTRAL_BASE_URL.rstrip('/')}/v1/libraries"
+    async with httpx.AsyncClient(timeout=30) as http:
+        r = await http.get(
+            url,
+            params={"search": name, "page_size": 100},
+            headers={"Authorization": f"Bearer {settings.MISTRAL_API_KEY}", "Accept": "application/json"},
+        )
+        r.raise_for_status()
+        body = r.json()
+    return body.get("data") or [] if isinstance(body, dict) else []
+
+
 async def _oldest_named_library(client) -> str | None:
     name = settings.MISTRAL_LIBRARY_NAME
-    resp = await client.beta.libraries.list_async(search=name, page_size=100)
-    matches = [lib for lib in resp.data if lib.name == name]
+    try:
+        resp = await client.beta.libraries.list_async(search=name, page_size=100)
+        matches = [(lib.created_at, lib.id) for lib in resp.data if lib.name == name]
+    except Exception as e:
+        if "pagination" not in str(e):
+            raise
+        logger.info("[RAG] SDK could not parse the library list (%s) — reading it directly", type(e).__name__)
+        matches = [
+            (str(lib.get("created_at") or ""), lib.get("id"))
+            for lib in await _list_libraries_raw(name)
+            if lib.get("name") == name and lib.get("id")
+        ]
     if not matches:
         return None
-    return min(matches, key=lambda lib: lib.created_at).id
+    return min(matches)[1]
 
 
 async def get_library_id() -> str:

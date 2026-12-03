@@ -136,6 +136,96 @@ async def get_feature_flags():
     }
 
 
+# ─── Pipeline & Models ───────────────────────────────────────────────────────
+# Per-step on/off, model and reasoning. See utils/pipeline_config.py for the
+# storage model and platform_core/step_options.py for how overrides apply.
+
+@router.get("/settings/pipeline")
+async def get_pipeline_settings():
+    from utils.pipeline_config import load_pipeline_settings
+    return load_pipeline_settings()
+
+
+@router.put("/settings/pipeline")
+async def update_pipeline_settings(config: dict):
+    from utils.pipeline_config import save_pipeline_settings
+    try:
+        return save_pipeline_settings(config)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def _agent_default_models() -> dict:
+    """step_key → the model its Studio agent is configured with."""
+    from utils.pipeline_config import STEPS
+    from platform_core.step_options import get_agent
+    try:
+        from agents_config import AGENT_CONFIGS
+        static = {c.get("env_var"): c.get("model") for c in AGENT_CONFIGS if isinstance(c, dict)}
+    except Exception:
+        static = {}
+
+    out = {}
+    for step in STEPS:
+        env = step.get("agent_env")
+        if not env:
+            continue
+        agent_id = getattr(settings, env, None)
+        model, source = static.get(env), "agents_config"
+        if agent_id:
+            try:
+                live = getattr(get_agent(agent_id), "model", None)
+                if live:
+                    model, source = live, "studio"
+            except Exception as e:
+                logger.debug(f"[Pipeline] Could not fetch agent {env}: {e}")
+        out[step["key"]] = {"agent_env": env, "agent_configured": bool(agent_id),
+                            "model": model, "source": source}
+    return out
+
+
+@router.get("/documents/{document_id}/pipeline")
+async def get_document_pipeline(document_id: str):
+    """
+    The step on/off map a document was submitted with — what the live
+    pipeline view should draw. `steps` is null for documents uploaded before
+    pipeline settings existed; the UI then shows every step, as before.
+    """
+    from utils.pipeline_config import read_snapshot, workflow_input
+    snap = read_snapshot(document_id)
+    return {"document_id": document_id, "steps": workflow_input(snap) if snap else None}
+
+
+@router.get("/settings/pipeline/catalog")
+async def get_pipeline_catalog(refresh: bool = Query(False, description="Bypass the 10-minute model list cache")):
+    """
+    Everything the Pipeline & Models tab needs to draw itself:
+    the steps, the live Mistral model list with capabilities, each step's
+    agent default model, and the reasoning levels.
+    """
+    import asyncio
+    from utils.pipeline_config import STEPS, REASONING_VALUES, DEFAULT_OCR_MODEL
+    from platform_core.step_options import list_models, deprecated_models
+
+    (models, model_error), agent_defaults = await asyncio.gather(
+        asyncio.to_thread(list_models, refresh),
+        asyncio.to_thread(_agent_default_models),
+    )
+    return {
+        "steps": STEPS,
+        "models": models,
+        "models_error": model_error,
+        "deprecated_models": deprecated_models(),
+        "agent_defaults": agent_defaults,
+        "default_ocr_model": DEFAULT_OCR_MODEL,
+        "reasoning_values": list(REASONING_VALUES),
+        "features": {
+            "doc_splitting": bool(settings.ENABLE_DOC_SPLITTING),
+            "doc_checklist": bool(settings.ENABLE_DOC_CHECKLIST),
+        },
+    }
+
+
 @router.get("/settings/vllm")
 async def get_vllm_settings():
     from utils.vllm_settings import load_vllm_settings

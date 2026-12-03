@@ -48,6 +48,10 @@ async def auto_verify_activity(document_id: str, validated_data: dict) -> dict:
         logger.warning(f"[AutoVerifier] No validated data provided for document {document_id}.")
         return {"status": "skipped", "reason": "empty_validated_data"}
 
+    # Images arrive as references (utils/payload_blobs.py); the checks need the pixels.
+    from utils.payload_blobs import restore_images
+    validated_data = restore_images(validated_data)
+
     # Saved state from customer lookup to resolve reference images in subsequent tool calls
     cached_ref_signature = None
     cached_ref_photo = None

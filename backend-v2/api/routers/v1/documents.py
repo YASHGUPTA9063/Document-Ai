@@ -28,7 +28,8 @@ import tempfile
 import asyncio
 from typing import List
 
-from fastapi import APIRouter, UploadFile, File, HTTPException, Query
+from fastapi import APIRouter, UploadFile, File, HTTPException, Query, Form
+from utils.pipeline_config import parse_upload_config, write_snapshot as write_pipeline_snapshot
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import delete, desc as _desc
@@ -88,9 +89,15 @@ async def upload_document(
     doc_type: str = Query(None, description="Document type label for claim (e.g. medical_report, claim_form)"),
     auto_split: bool = Query(True, description="Detect multi-document packets and split them into one document per contained file"),
     batch_id: str = Query(None, description="Group this upload with others under one batch — the scope the Step 3.2 checklist is evaluated over. Minted per-upload when omitted."),
+    pipeline_config: str = Form(None, description="Optional JSON — per-upload step on/off, model and reasoning (Settings → Pipeline & Models shape). Omitted = the saved settings."),
 ):
     if file.content_type not in ALLOWED_TYPES:
         raise HTTPException(status_code=400, detail="Unsupported file type")
+
+    try:
+        upload_pipeline = parse_upload_config(pipeline_config)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     file_path, file_hash = await save_file(file, settings.STORAGE_DIR)
 
@@ -112,6 +119,9 @@ async def upload_document(
         session.add(doc)
         await session.commit()
         await session.refresh(doc)
+
+        # Freeze the pipeline settings this document runs with.
+        write_pipeline_snapshot(doc.id, upload_pipeline)
 
         # Hand the document off for processing. Under EXECUTION_MODE=queue this
         # enqueues and returns None — the dispatcher starts the Studio run and
@@ -154,7 +164,8 @@ async def upload_documents_batch(
     files: List[UploadFile] = File(...),
     customer_id: str = Query(None, description="Optional customer ID to associate with all documents in batch"),
     auto_split: bool = Query(True, description="Detect multi-document packets and split them into one document per contained file"),
-    batch_id: str = Query(None, description="Reuse an existing batch instead of starting a new one — used when uploading the documents a checklist reported missing.")
+    batch_id: str = Query(None, description="Reuse an existing batch instead of starting a new one — used when uploading the documents a checklist reported missing."),
+    pipeline_config: str = Form(None, description="Optional JSON — per-upload step on/off, model and reasoning for every file in the batch. Omitted = the saved settings."),
 ):
     """
     Batch upload endpoint — accepts multiple files in a single multipart request.
@@ -164,6 +175,11 @@ async def upload_documents_batch(
     """
     if not files:
         raise HTTPException(status_code=400, detail="No files provided.")
+
+    try:
+        upload_pipeline = parse_upload_config(pipeline_config)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     MAX_BATCH_SIZE = 20
     if len(files) > MAX_BATCH_SIZE:
@@ -202,6 +218,8 @@ async def upload_documents_batch(
                 session.add(doc)
                 await session.commit()
                 await session.refresh(doc)
+
+                write_pipeline_snapshot(doc.id, upload_pipeline)
 
                 run_id = await submit_document_run(
                     doc.id, doc.filename, doc.file_path, auto_split=auto_split,

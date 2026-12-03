@@ -129,6 +129,12 @@ async def split_fanout_activity(document_id: str, filename: str, file_path: str,
         # is the recursion guard: a child can never re-split.
         run_id = UNKNOWN_RUN_ID
         try:
+            # The child runs with the parent's pipeline settings.
+            from utils.pipeline_config import copy_snapshot
+            try:
+                copy_snapshot(document_id, child_id)
+            except Exception as e:
+                logger.warning(f"[Document {document_id}] Could not copy pipeline settings to {child_id}: {e}")
             run_id = await start_document_run_and_record(
                 child_id,
                 child_name,

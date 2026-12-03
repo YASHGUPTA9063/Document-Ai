@@ -1,10 +1,11 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   UploadCloud, X, FileText, Image, File,
   CheckCircle2, ScanSearch, Brain, ShieldCheck, UserCheck, Share2,
-  XCircle, Layers, RefreshCw, AlertTriangle, Zap, Scissors } from 'lucide-react';
-import { uploadDocumentsBatch } from '../api/client';
+  XCircle, Layers, RefreshCw, AlertTriangle, Zap, Scissors, Workflow, ChevronDown, ChevronUp } from 'lucide-react';
+import { uploadDocumentsBatch, getPipelineSettings, getPipelineCatalog } from '../api/client';
+import { PipelineConfigEditor } from '../components/ui/PipelineConfigEditor';
 import { useApp } from '../store/AppStore';
 import { useDocumentPoller } from '../hooks/useDocumentPoller';
 
@@ -131,10 +132,42 @@ export function Upload() {
   const [uploadedIds, setUploadedIds]   = useState([]);
   const [autoSplit, setAutoSplit]       = useState(true);
 
+  // Pipeline & Models: when the saved settings are not "apply to all uploads",
+  // this upload carries its own step / model / reasoning choices.
+  const [pipelineSaved, setPipelineSaved]     = useState(null);   // saved settings
+  const [pipelineCatalog, setPipelineCatalog] = useState(null);
+  const [uploadSteps, setUploadSteps]         = useState(null);   // per-upload steps
+  const [pipelineOpen, setPipelineOpen]       = useState(true);
+
   const fileInputRef = useRef(null);
   const itemIdRef    = useRef(0);
   const { addDocument, toast, features } = useApp();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const saved = await getPipelineSettings();
+        if (!active) return;
+        setPipelineSaved(saved);
+        if (!saved.apply_to_all) {
+          setUploadSteps(saved.steps);
+          const cat = await getPipelineCatalog();
+          if (active) setPipelineCatalog(cat);
+        }
+      } catch {
+        // Settings unreachable: uploads fall back to the saved settings server-side.
+      }
+    })();
+    return () => { active = false; };
+  }, []);
+
+  const perUpload = pipelineSaved && !pipelineSaved.apply_to_all;
+  const skippedCount = uploadSteps && pipelineCatalog
+    ? pipelineCatalog.steps.filter((st) => uploadSteps[st.key] && !uploadSteps[st.key].enabled
+        && (!st.feature || pipelineCatalog.features?.[st.feature])).length
+    : 0;
 
   // ── File queue management ──────────────────────────────────────────────────
   const addFiles = useCallback((files) => {
@@ -208,6 +241,7 @@ export function Upload() {
       // send the flag the backend will actually honour rather than a stale `true`.
       const result = await uploadDocumentsBatch(files, (pct) => setBatchProgress(pct), {
         autoSplit: features.doc_splitting && autoSplit,
+        pipelineConfig: perUpload && uploadSteps ? { steps: uploadSteps } : null,
       });
 
       setBatchResult(result);
@@ -352,6 +386,57 @@ export function Upload() {
             />
           </div>
         </div>
+
+        {/* ── Pipeline for this upload (only when not "apply to all uploads") ── */}
+        {perUpload && (
+          <div className="card" style={{ marginBottom: 20 }}>
+            <div
+              className="card-header"
+              style={{ cursor: 'pointer' }}
+              onClick={() => setPipelineOpen((v) => !v)}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Workflow size={16} color="#7c3aed" />
+                <div>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text)' }}>Pipeline for this upload</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                    Steps, models and reasoning for the files below{skippedCount ? ` · ${skippedCount} step${skippedCount > 1 ? 's' : ''} skipped` : ''}.
+                    Saved defaults live in Settings → Pipeline &amp; Models.
+                  </div>
+                </div>
+              </div>
+              {pipelineOpen ? <ChevronUp size={16} color="var(--muted)" /> : <ChevronDown size={16} color="var(--muted)" />}
+            </div>
+            {pipelineOpen && (
+              <div style={{ padding: '4px 18px 18px' }}>
+                {pipelineCatalog && uploadSteps ? (
+                  <>
+                    <PipelineConfigEditor
+                      steps={uploadSteps}
+                      catalog={pipelineCatalog}
+                      onChange={setUploadSteps}
+                      disabled={uploading}
+                    />
+                    <button
+                      onClick={() => setUploadSteps(pipelineSaved.steps)}
+                      disabled={uploading}
+                      style={{
+                        all: 'unset', cursor: uploading ? 'default' : 'pointer', marginTop: 12,
+                        display: 'inline-flex', alignItems: 'center', gap: 6,
+                        padding: '6px 12px', borderRadius: 8, fontSize: 11.5, fontWeight: 600,
+                        border: '1px solid var(--border)', color: 'var(--text-dim)',
+                      }}
+                    >
+                      <RefreshCw size={11} /> Reset to saved defaults
+                    </button>
+                  </>
+                ) : (
+                  <div style={{ fontSize: 12, color: 'var(--muted)', padding: '10px 0' }}>Loading pipeline options…</div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* ── Upload Queue ── */}
         {queue.length > 0 && (

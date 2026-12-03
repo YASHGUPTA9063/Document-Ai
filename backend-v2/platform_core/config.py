@@ -30,8 +30,10 @@ def _resolve_env_vars(value: Any) -> Any:
     if isinstance(value, str):
         pattern = re.compile(r"\$\{([^}]+)\}")
         matches = pattern.findall(value)
+        # .env may use the short names api_key / base_url instead
+        aliases = {"MISTRAL_API_KEY": "api_key", "MISTRAL_BASE_URL": "base_url"}
         for var_name in matches:
-            env_val = os.environ.get(var_name, "")
+            env_val = os.environ.get(var_name, "") or os.environ.get(aliases.get(var_name, ""), "")
             if not env_val:
                 logger.warning(f"[Config] Environment variable '{var_name}' not set")
             value = value.replace(f"${{{var_name}}}", env_val)

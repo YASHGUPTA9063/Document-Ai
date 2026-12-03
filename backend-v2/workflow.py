@@ -102,6 +102,20 @@ async def _record_failure(document_id: str, err: BaseException) -> None:
 GATE_TIMEOUT = timedelta(hours=24)
 
 
+def _step_on(pipeline: dict | None, step: str) -> bool:
+    """
+    Is a pipeline step switched on for this run?
+
+    `pipeline` is the {step_key: enabled} map frozen at upload time
+    (utils/pipeline_config.py) and passed in as workflow input, so it is
+    deterministic under replay. A run started before the map existed has
+    pipeline=None and every step reads as on — the original behaviour.
+    """
+    if not pipeline:
+        return True
+    return bool(pipeline.get(step, True))
+
+
 @workflows.workflow.define(name="document_processing_workflow")
 class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
 
@@ -136,7 +150,8 @@ class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
                   auto_split: bool = True,
                   preclassified_doc_type: str = "",
                   preclassified_confidence: float = 0.0,
-                  preclassified_reasoning: str = "") -> dict:
+                  preclassified_reasoning: str = "",
+                  pipeline: dict | None = None) -> dict:
         """
         The per-document pipeline.
 
@@ -144,11 +159,15 @@ class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
         splitter when it fans out the documents found inside an upload. They are
         all defaulted, so an ordinary single-document upload — and any execution
         already in flight — behaves exactly as it did before splitting existed.
+
+        `pipeline` is the per-step on/off map from Settings → Pipeline & Models
+        (or the per-upload override), frozen when the document was submitted.
         """
         try:
             return await self._run_pipeline(
                 document_id, filename, file_path, auto_split,
                 preclassified_doc_type, preclassified_confidence, preclassified_reasoning,
+                pipeline,
             )
         except workflows.ActivityError as e:
             # Raised only once the engine has given up retrying the step.
@@ -158,8 +177,13 @@ class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
     async def _run_pipeline(self, document_id: str, filename: str, file_path: str,
                             auto_split: bool, preclassified_doc_type: str,
                             preclassified_confidence: float,
-                            preclassified_reasoning: str) -> dict:
+                            preclassified_reasoning: str,
+                            pipeline: dict | None = None) -> dict:
         logger.info(f"Starting workflow for document {document_id}")
+        if pipeline:
+            off = sorted(k for k, v in pipeline.items() if not v)
+            if off:
+                logger.info(f"[Document {document_id}] Steps switched off for this run: {off}")
 
         # Step 1 — Intake
         await _update_status(document_id, "processing")
@@ -189,7 +213,7 @@ class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
         # exactly as with ENABLE_DOC_CHECKLIST for Step 3.2. With it off the
         # document never enters the "splitting" status, so the step is absent
         # from the pipeline rather than flashing past as a no-op.
-        if auto_split and settings.ENABLE_DOC_SPLITTING:
+        if auto_split and settings.ENABLE_DOC_SPLITTING and _step_on(pipeline, "splitting"):
             await _update_status(document_id, "splitting")
             try:
                 split_result = await splitter_activity(document_id, file_path)
@@ -245,7 +269,9 @@ class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
         # Step 2 — Pre-Validation
         # Checks blur, brightness, skew, readability, watermark (warning), orientation, blank document, and password protection.
         # Skipped gracefully if PRE_VALIDATOR_AGENT_ID is not yet configured.
-        if settings.PRE_VALIDATOR_AGENT_ID:
+        if not _step_on(pipeline, "quality_check"):
+            logger.info(f"[Document {document_id}] Quality check switched off — skipping pre-validation.")
+        elif settings.PRE_VALIDATOR_AGENT_ID:
             await _update_status(document_id, "pre_validating")
             pre_val = await pre_validator_activity(document_id, file_path)
             if not pre_val.get("passed"):
@@ -265,7 +291,12 @@ class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
         # Applies skew correction, brightness/CLAHE, noise removal, resolution normalization.
         # Gated by ENABLE_PREPROCESSING flag in .env. DOCX and (by default) PDFs are skipped.
         clean_file_path = file_path  # default: pass original to downstream steps
-        if settings.ENABLE_PREPROCESSING:
+        # The pipeline map carries the on/off choice (its default is the
+        # ENABLE_PREPROCESSING env value); runs without a map use the env flag.
+        run_preprocessing = (
+            _step_on(pipeline, "preprocessing") if pipeline else settings.ENABLE_PREPROCESSING
+        )
+        if run_preprocessing:
             await _update_status(document_id, "preprocessing")
             preprocess_result = await preprocessor_activity(document_id, file_path)
             clean_file_path = preprocess_result.get("preprocessed_path") or file_path
@@ -275,7 +306,7 @@ class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
                 f"Skipped: {preprocess_result.get('skipped', False)}."
             )
         else:
-            logger.info(f"[Document {document_id}] ENABLE_PREPROCESSING=false — skipping preprocessing step.")
+            logger.info(f"[Document {document_id}] Preprocessing off — skipping preprocessing step.")
 
         # Step 3 — Classify
         # A document that came out of a packet split was already classified page by
@@ -303,7 +334,8 @@ class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
         # the batch, which is either the last document to classify (nothing
         # missing) or the reviewer (something missing). The KYC application form
         # never enters this step — see tools/checklist.py.
-        if settings.ENABLE_DOC_CHECKLIST and (doc_type or "").strip().lower() != KYC_FORM_TYPE:
+        if (settings.ENABLE_DOC_CHECKLIST and _step_on(pipeline, "checklist")
+                and (doc_type or "").strip().lower() != KYC_FORM_TYPE):
             await _update_status(document_id, "checklist")
             try:
                 gate = await checklist_activity(document_id)
@@ -352,7 +384,7 @@ class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
         # run against a form it rejects a perfectly good application.
         is_application_form = (doc_type or "").strip().lower() == KYC_FORM_TYPE
 
-        if is_kyc and not is_application_form:
+        if is_kyc and not is_application_form and _step_on(pipeline, "fraud_check"):
             await _update_status(document_id, "fraud_checking")
             try:
                 fraud_check_result = await fraud_check_activity(document_id, clean_file_path)
@@ -372,18 +404,30 @@ class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
         vllm_fallback = extractor_result.get("vllm_fallback")
 
         # Step 5 — Validate
-        await _update_status(document_id, "validating")
-        validator_result = await validator_activity(
-            document_id=document_id, 
-            extracted_data=extractor_result["fields"], 
-            doc_type=doc_type, 
-            ocr_confidence=extractor_result["confidence"],
-            field_confidences=extractor_result.get("field_confidences")
-        )
+        if _step_on(pipeline, "validation"):
+            await _update_status(document_id, "validating")
+            validator_result = await validator_activity(
+                document_id=document_id, 
+                extracted_data=extractor_result["fields"], 
+                doc_type=doc_type, 
+                ocr_confidence=extractor_result["confidence"],
+                field_confidences=extractor_result.get("field_confidences")
+            )
+        else:
+            # Switched off: pass the extracted fields through unchanged.
+            logger.info(f"[Document {document_id}] Validation switched off — using extracted data as-is.")
+            validator_result = {
+                "is_valid": True,
+                "confidence_score": extractor_result["confidence"],
+                "doc_score": None,
+                "validation_errors": [],
+                "validated_data": extractor_result["fields"],
+                "field_confidences": extractor_result.get("field_confidences") or {},
+            }
 
         # Step 5.5 — Automated Verification (KYC documents only)
         auto_verify_result = None
-        if is_kyc:
+        if is_kyc and _step_on(pipeline, "auto_verify"):
             await _update_status(document_id, "auto_verifying")
             try:
                 auto_verify_result = await auto_verify_activity(
@@ -394,12 +438,18 @@ class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
                 logger.error(f"[Document {document_id}] Automated verification failed: {e}")
 
         # Step 6 — Review
-        reviewer_result = await reviewer_activity(
-            document_id=document_id, 
-            validated_data=validator_result["validated_data"], 
-            confidence_score=validator_result["confidence_score"],
-            validation_errors=validator_result.get("validation_errors", [])
-        )
+        human_decision = None
+        if not _step_on(pipeline, "human_review"):
+            # Switched off: no reviewer agent, no human gate — auto-approve.
+            logger.info(f"[Document {document_id}] Human review switched off — auto-approving.")
+            reviewer_result = {"auto_approved": True}
+        else:
+            reviewer_result = await reviewer_activity(
+                document_id=document_id, 
+                validated_data=validator_result["validated_data"], 
+                confidence_score=validator_result["confidence_score"],
+                validation_errors=validator_result.get("validation_errors", [])
+            )
 
         if reviewer_result.get("auto_approved"):
             final_reviewer_result = {"approved": True, "corrections": None}

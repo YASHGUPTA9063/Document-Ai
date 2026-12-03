@@ -31,6 +31,11 @@ async def output_activity(
     try:
         logger.info(f"[Document {document_id}] Starting output activity (direct mode)")
 
+        # Put the real images back before they are saved (utils/payload_blobs.py).
+        from utils.payload_blobs import restore_images
+        validated_data = restore_images(validated_data)
+        raw_extracted = restore_images(raw_extracted)
+
         # Extract corrections if any
         corrections = reviewer_result.get("corrections")
 

@@ -21,7 +21,8 @@ if os.path.exists(env_path):
 else:
     load_dotenv(override=True)
 
-api_key = os.getenv("MISTRAL_API_KEY")
+api_key = os.getenv("MISTRAL_API_KEY") or os.getenv("api_key")
+base_url = (os.getenv("MISTRAL_BASE_URL") or os.getenv("base_url") or "https://api.mistral.ai").rstrip("/")
 if not api_key:
     print("ERROR: MISTRAL_API_KEY not found in environment or .env file.")
     sys.exit(1)
@@ -30,7 +31,7 @@ if not api_key:
 sys.path.append(base_dir)
 from agents_config import AGENT_CONFIGS
 
-client = Mistral(api_key=api_key)
+client = Mistral(api_key=api_key, server_url=base_url)
 
 def update_env_file(env_file_path, updates):
     """

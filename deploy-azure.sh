@@ -152,7 +152,7 @@ open_host_firewall() {
 
 # ── Configuration ────────────────────────────────────────────────────
 env_value() {  # env_value <file> <KEY> — last assignment, quotes stripped
-    grep -E "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2- | sed -E 's/^["'\'']//; s/["'\'']$//; s/[[:space:]]+$//' || true
+    grep -E "^$2[[:space:]]*=" "$1" 2>/dev/null | tail -1 | cut -d= -f2- | sed -E 's/^[[:space:]]+//; s/^["'\'']//; s/[[:space:]]+$//; s/["'\'']$//' || true
 }
 
 check_backend_env() {
@@ -170,6 +170,9 @@ check_backend_env() {
     for key in MISTRAL_API_KEY CLASSIFIER_AGENT_ID VALIDATOR_AGENT_ID REVIEWER_AGENT_ID \
                SIGNATURE_VISION_AGENT_ID SIGNATURE_JUDGE_AGENT_ID; do
         value=$(env_value "$BACKEND_ENV" "$key")
+        if [ "$key" = "MISTRAL_API_KEY" ] && [ -z "$value" ]; then
+            value=$(env_value "$BACKEND_ENV" "api_key")
+        fi
         if [ -z "$value" ] || [[ "$value" == *xxxxxxxx* ]] || [ "$value" = "your_mistral_api_key_here" ]; then
             missing+=("$key")
         fi

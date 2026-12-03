@@ -243,7 +243,7 @@ export function Dashboard() {
               Live <span className="pulse-dot" style={{ width: 6, height: 6, marginLeft: 6, display: 'inline-block' }} />
             </div>
           </div>
-          <PipelineSteps status={activeDoc.status} />
+          <PipelineSteps status={activeDoc.status} documentId={activeDoc.id} />
         </div>
       )}
 

@@ -52,9 +52,11 @@ export async function uploadDocument(file, onProgress, { autoSplit = true, batch
  * @param {{autoSplit?: boolean, batchId?: string}} options
  * @returns {Promise<{ total, succeeded, failed, batch_id, results: Array }>}
  */
-export async function uploadDocumentsBatch(files, onProgress, { autoSplit = true, batchId = null } = {}) {
+export async function uploadDocumentsBatch(files, onProgress, { autoSplit = true, batchId = null, pipelineConfig = null } = {}) {
   const form = new FormData();
   files.forEach((f) => form.append('files', f));
+  // Per-upload step / model / reasoning choices. Omitted = the saved settings.
+  if (pipelineConfig) form.append('pipeline_config', JSON.stringify(pipelineConfig));
   const { data } = await api.post('/documents/upload/batch', form, {
     params: { auto_split: autoSplit, ...(batchId ? { batch_id: batchId } : {}) },
     headers: { 'Content-Type': 'multipart/form-data' },
@@ -345,6 +347,31 @@ export async function saveClassificationConfig(docTypes) {
  * Get the document types that skip the batch checklist.
  * @returns {Promise<{skip_types: string[]}>}
  */
+// ─── Pipeline & Models (per-step on/off, model, reasoning) ──────
+export async function getPipelineSettings() {
+  const { data } = await api.get('/settings/pipeline');
+  return data;
+}
+
+export async function savePipelineSettings(config) {
+  const { data } = await api.put('/settings/pipeline', config);
+  return data;
+}
+
+/** The step on/off map one document runs with ({ steps: {key: bool} | null }). */
+export async function getDocumentPipeline(documentId) {
+  const { data } = await api.get(`/documents/${documentId}/pipeline`);
+  return data;
+}
+
+export async function getPipelineCatalog(refresh = false) {
+  const { data } = await api.get('/settings/pipeline/catalog', {
+    params: refresh ? { refresh: true } : {},
+    timeout: 60_000,
+  });
+  return data;
+}
+
 export async function getChecklistSettings() {
   const { data } = await api.get('/settings/checklist');
   return data;

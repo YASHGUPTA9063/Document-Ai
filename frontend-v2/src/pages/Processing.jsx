@@ -305,7 +305,7 @@ export function Processing() {
               Live
             </div>
           </div>
-          <PipelineSteps status={featured.status} />
+          <PipelineSteps status={featured.status} documentId={featured.id} />
         </div>
       ) : kyc ? (
         <div className="card">
