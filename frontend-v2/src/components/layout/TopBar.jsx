@@ -15,6 +15,7 @@ const PAGE_META = {
   '/chat':       { title: 'Document Chat', sub: 'Ask questions across every uploaded document' },
   '/analytics':  { title: 'Analytics',   sub: 'Processing metrics & trends' },
   '/settings':   { title: 'Settings',    sub: 'Configure system preferences' },
+  '/pipeline-builder': { title: 'Pipeline Builder', sub: 'Design custom pipeline steps' },
 };
 
 // ── Dark mode helpers ─────────────────────────────

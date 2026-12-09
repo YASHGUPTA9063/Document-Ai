@@ -66,6 +66,8 @@ Browser ──► nginx ──► api  (FastAPI, N uvicorn workers, stateless)
 3.5  fraud_checker     KYC documents only
 4    extractor         fields (+ optional vLLM second pass)
 5    validator         schema + confidence
+     + validation rules customer rules (Pipeline Builder → Validation): code rules,
+                       AI checks only for judgement; warning / review / reject
 5.5  auto_verifier     signature / face, KYC only
 6    reviewer          score < threshold ──► gate ──► approve / correct
 7    output            persist and finish

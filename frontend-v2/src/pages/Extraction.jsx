@@ -5,6 +5,7 @@ import { getExtractedData, getDocumentFileUrl, getDocumentPageUrl, getDocumentPa
 import { useApp } from '../store/AppStore';
 import { useDocumentList } from '../hooks/useDocumentList';
 import { findCitationAcrossPages } from '../utils/citationMatch';
+import { CustomChecksPanel } from '../components/pipeline/CustomChecksPanel';
 
 function isNullOrEmpty(v) {
   if (v === null || v === undefined) return true;
@@ -2671,6 +2672,9 @@ export function Extraction() {
 
           {extracted && !loadingEx && (
             <>
+              {/* ── Custom steps from the Pipeline Builder ── */}
+              <CustomChecksPanel documentId={activeId} />
+
               {/* ── Identity Verification Section (KYC signature/photo) ── */}
               {extracted.validated_data && (
                 extracted.validated_data.signature_image || extracted.validated_data.photo_image ||

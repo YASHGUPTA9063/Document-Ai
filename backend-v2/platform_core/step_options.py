@@ -461,3 +461,44 @@ def prepare_ocr_kwargs(kwargs: dict) -> dict:
         return kwargs
     logger.info(f"[StepOptions] step={step} OCR model {kwargs.get('model')} → {ocr_model}")
     return {**kwargs, "model": ocr_model}
+
+
+# ── Direct model calls for custom pipeline steps ────────────────────────────
+# Custom nodes (utils/custom_nodes.py) are not Studio agents: they call the
+# chosen model directly. Same reasoning-level handling as agent overrides.
+
+def extract_text(content) -> str:
+    """Plain text of a message's content, ignoring reasoning ('thinking') chunks."""
+    if isinstance(content, str):
+        return content
+    parts = []
+    for chunk in content or []:
+        ctype = chunk.get("type") if isinstance(chunk, dict) else getattr(chunk, "type", None)
+        if ctype == "thinking":
+            continue
+        text = chunk.get("text") if isinstance(chunk, dict) else getattr(chunk, "text", None)
+        if isinstance(text, str):
+            parts.append(text)
+    return "".join(parts)
+
+
+async def chat_complete_adaptive(model: str, effort: str = "", **kwargs):
+    """
+    chat.complete_async with a reasoning level the model actually accepts.
+    Returns (response, effort_used). Goes through the resilient client, so it
+    gets the usual retries and circuit breaker.
+    """
+    from platform_core.adapters.resilient_mistral import get_mistral_client
+    client = get_mistral_client()
+    effort = _pre_adapt(model, _effort_allowed(effort, model))
+    try:
+        resp = await client.chat.complete_async(
+            model=model, **({"reasoning_effort": effort} if effort else {}), **kwargs
+        )
+    except Exception as e:
+        retry = _adapt_after_error(model, effort, e)
+        if retry is None:
+            raise
+        effort = retry
+        resp = await client.chat.complete_async(model=model, reasoning_effort=effort, **kwargs)
+    return strip_thinking(resp), effort

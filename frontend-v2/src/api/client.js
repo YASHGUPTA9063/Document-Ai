@@ -358,6 +358,54 @@ export async function savePipelineSettings(config) {
   return data;
 }
 
+// ─── Pipeline Builder (customer-built steps) ──────
+export async function getNodesMeta(refresh = false) {
+  const { data } = await api.get('/pipeline/nodes/meta', { params: refresh ? { refresh: true } : {}, timeout: 60_000 });
+  return data;
+}
+
+export async function getNodeFields(zone, docTypes = []) {
+  const { data } = await api.get('/pipeline/nodes/fields', { params: { zone, doc_types: docTypes.join(',') } });
+  return data.fields;
+}
+
+export async function compileNode({ name, description, zone, appliesTo = [] }) {
+  const { data } = await api.post('/pipeline/nodes/compile',
+    { name, description, zone, applies_to: appliesTo }, { timeout: 120_000 });
+  return data;
+}
+
+export async function validateNodes(nodes, validationRules = []) {
+  const { data } = await api.post('/pipeline/nodes/validate', { nodes, validation_rules: validationRules });
+  return data;
+}
+
+export async function testNode(node, documentId) {
+  const { data } = await api.post('/pipeline/nodes/test', { node, document_id: documentId }, { timeout: 180_000 });
+  return data;
+}
+
+// ─── Customer validation rules (inside the Validation step) ──────
+export async function getValidationRules() {
+  const { data } = await api.get('/validation-rules');
+  return data.rules || [];
+}
+
+export async function saveValidationRules(rules) {
+  const { data } = await api.put('/validation-rules', { rules });
+  return data.rules || [];
+}
+
+export async function getDocumentValidationRules(documentId) {
+  const { data } = await api.get(`/documents/${documentId}/validation-rules`);
+  return data;
+}
+
+export async function getCustomChecks(documentId) {
+  const { data } = await api.get(`/documents/${documentId}/custom-checks`);
+  return data;
+}
+
 /** The step on/off map one document runs with ({ steps: {key: bool} | null }). */
 export async function getDocumentPipeline(documentId) {
   const { data } = await api.get(`/documents/${documentId}/pipeline`);

@@ -17,6 +17,8 @@ with workflows.workflow.unsafe.imports_passed_through():
     from activities.pre_validator import pre_validator_activity
     from activities.fraud_checker import fraud_check_activity
     from activities.auto_verifier import auto_verify_activity
+    from activities.custom_nodes import custom_nodes_activity
+    from activities.validation_rules import validation_rules_activity
     import db.operations as db
     from schemas.documents import (
         DuplicateDecisionRequest, ReviewerDecisionRequest, SplitDecisionRequest,
@@ -114,6 +116,19 @@ def _step_on(pipeline: dict | None, step: str) -> bool:
     if not pipeline:
         return True
     return bool(pipeline.get(step, True))
+
+
+def _custom_on(pipeline: dict | None, zone: str) -> bool:
+    """Does this run have customer-built steps in a slot? Absent = no."""
+    return bool(pipeline and pipeline.get(f"custom.{zone}"))
+
+
+def _validation_rules_on(pipeline: dict | None) -> bool:
+    """
+    Does this run have customer validation rules? Absent = no, so executions
+    started before validation rules existed replay exactly as they ran.
+    """
+    return bool(pipeline and pipeline.get("validation_rules"))
 
 
 @workflows.workflow.define(name="document_processing_workflow")
@@ -396,12 +411,39 @@ class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
                 logger.warning(f"[Document {document_id}] Fraud check failed (gracefully skipping): {e}")
 
 
+        # Custom steps — slot "after_classification" (Pipeline Builder).
+        # Sees the document type and page image; nothing is extracted yet.
+        custom_review: list[str] = []
+        if _custom_on(pipeline, "after_classification"):
+            custom = await custom_nodes_activity(
+                document_id, "after_classification", clean_file_path, doc_type, None, None
+            )
+            if custom["decision"] == "reject":
+                reason = "; ".join(custom["messages"]) or "Rejected by a custom step."
+                await _update_status_and_message(document_id, "rejected", reason)
+                return {"status": "rejected", "reason": reason, "custom_steps": custom}
+            if custom["decision"] == "review":
+                custom_review.extend(custom["messages"])
+
         # Step 4 — Extract
         await _update_status(document_id, "extracting")
 
         extractor_result = await extractor_activity(document_id, clean_file_path, doc_type)
         raw_extracted = extractor_result.get("raw_extracted")
         vllm_fallback = extractor_result.get("vllm_fallback")
+
+        # Custom steps — slot "after_extraction". Sees every extracted field.
+        if _custom_on(pipeline, "after_extraction"):
+            custom = await custom_nodes_activity(
+                document_id, "after_extraction", clean_file_path, doc_type,
+                extractor_result["fields"], None,
+            )
+            if custom["decision"] == "reject":
+                reason = "; ".join(custom["messages"]) or "Rejected by a custom step."
+                await _update_status_and_message(document_id, "rejected", reason)
+                return {"status": "rejected", "reason": reason, "custom_steps": custom}
+            if custom["decision"] == "review":
+                custom_review.extend(custom["messages"])
 
         # Step 5 — Validate
         if _step_on(pipeline, "validation"):
@@ -425,6 +467,32 @@ class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
                 "field_confidences": extractor_result.get("field_confidences") or {},
             }
 
+        # Step 5 (cont.) — Customer validation rules (Pipeline Builder → Validation).
+        # Run on the validated (corrected) fields. They run even when the
+        # built-in validator is switched off: the customer asked for these
+        # checks explicitly. Severity decides the outcome:
+        #   reject → the document is rejected here with the rule's reason
+        #   review → added to the validation errors, so a person reviews it
+        #   warning → recorded with the results only
+        rule_review: list[str] = []
+        if _validation_rules_on(pipeline):
+            if not _step_on(pipeline, "validation"):
+                await _update_status(document_id, "validating")
+            rules_result = await validation_rules_activity(
+                document_id, clean_file_path, doc_type, validator_result["validated_data"]
+            )
+            if rules_result.get("decision") == "reject":
+                reason = "; ".join(rules_result.get("errors") or []) or "Rejected by a validation rule."
+                await _update_status_and_message(document_id, "rejected", reason)
+                return {"status": "rejected", "reason": reason, "validation_rules": rules_result}
+            rule_errors = rules_result.get("errors") or []
+            if rule_errors:
+                validator_result["validation_errors"] = (
+                    list(validator_result.get("validation_errors") or []) + rule_errors
+                )
+                validator_result["is_valid"] = False
+                rule_review.extend(rule_errors)
+
         # Step 5.5 — Automated Verification (KYC documents only)
         auto_verify_result = None
         if is_kyc and _step_on(pipeline, "auto_verify"):
@@ -437,18 +505,45 @@ class DocumentProcessingWorkflow(workflows.InteractiveWorkflow):
             except Exception as e:
                 logger.error(f"[Document {document_id}] Automated verification failed: {e}")
 
+        # Custom steps — slot "before_review". Sees fields + validation result.
+        if _custom_on(pipeline, "before_review"):
+            custom = await custom_nodes_activity(
+                document_id, "before_review", clean_file_path, doc_type,
+                validator_result["validated_data"],
+                {
+                    "confidence_score": validator_result.get("confidence_score"),
+                    "validation_errors": validator_result.get("validation_errors", []),
+                },
+            )
+            if custom["decision"] == "reject":
+                reason = "; ".join(custom["messages"]) or "Rejected by a custom step."
+                await _update_status_and_message(document_id, "rejected", reason)
+                return {"status": "rejected", "reason": reason, "custom_steps": custom}
+            if custom["decision"] == "review":
+                custom_review.extend(custom["messages"])
+
         # Step 6 — Review
+        # A custom step set to "send to human review" pauses the document even
+        # when the built-in Human Review step is switched off — the customer
+        # asked for a person to look at it.
         human_decision = None
         if not _step_on(pipeline, "human_review"):
-            # Switched off: no reviewer agent, no human gate — auto-approve.
-            logger.info(f"[Document {document_id}] Human review switched off — auto-approving.")
-            reviewer_result = {"auto_approved": True}
+            if custom_review or rule_review:
+                logger.info(f"[Document {document_id}] Custom steps or validation rules require review — pausing.")
+                reviewer_result = {
+                    "auto_approved": False,
+                    "summary": "\n".join(f"• {m}" for m in custom_review + rule_review),
+                }
+            else:
+                # Switched off: no reviewer agent, no human gate — auto-approve.
+                logger.info(f"[Document {document_id}] Human review switched off — auto-approving.")
+                reviewer_result = {"auto_approved": True}
         else:
             reviewer_result = await reviewer_activity(
                 document_id=document_id, 
                 validated_data=validator_result["validated_data"], 
                 confidence_score=validator_result["confidence_score"],
-                validation_errors=validator_result.get("validation_errors", [])
+                validation_errors=(validator_result.get("validation_errors", []) or []) + custom_review
             )
 
         if reviewer_result.get("auto_approved"):

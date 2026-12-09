@@ -28,7 +28,9 @@ Shape of a config (both the saved settings and a snapshot):
           "reasoning_effort": "",        # "" = model default; none|minimal|low|medium|high|xhigh
           "ocr_model": ""                # extraction only; "" = built-in default
         }
-      }
+      },
+      "custom_nodes": [...],             # Pipeline Builder steps (utils/custom_nodes.py)
+      "validation_rules": [...]          # customer rules inside Validation (utils/validation_rules.py)
     }
 
 `apply_to_all`: when true every upload uses the saved settings. When false the
@@ -116,7 +118,8 @@ def default_step(step_key: str) -> dict:
 
 
 def default_config() -> dict:
-    return {"apply_to_all": True, "steps": {s["key"]: default_step(s["key"]) for s in STEPS}}
+    return {"apply_to_all": True, "steps": {s["key"]: default_step(s["key"]) for s in STEPS},
+            "custom_nodes": [], "validation_rules": []}
 
 
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:\-/]{0,128}$")
@@ -167,7 +170,15 @@ def normalize(config: dict | None, *, keep_apply_to_all: bool = True) -> dict:
 
         out_steps[key] = cur
 
-    result = {"steps": out_steps}
+    # Customer-built steps (Pipeline Builder canvas) — utils/custom_nodes.py.
+    from utils.custom_nodes import normalize_nodes
+    from utils.validation_rules import normalize_validation_rules
+    result = {
+        "steps": out_steps,
+        "custom_nodes": normalize_nodes(config.get("custom_nodes")),
+        # Customer validation rules (Pipeline Builder -> Validation step).
+        "validation_rules": normalize_validation_rules(config.get("validation_rules")),
+    }
     if keep_apply_to_all:
         result["apply_to_all"] = bool(config.get("apply_to_all", True))
     return result
@@ -213,10 +224,21 @@ def _snapshot_path(document_id: str) -> str:
 
 def write_snapshot(document_id: str, config: dict | None = None) -> dict:
     """Freeze the config a document will run with. None = the saved settings."""
+    saved = load_pipeline_settings()
     if config is None:
-        snap = {"steps": load_pipeline_settings()["steps"]}
+        snap = {"steps": saved["steps"], "custom_nodes": saved.get("custom_nodes", []),
+                "validation_rules": saved.get("validation_rules", [])}
     else:
+        had_nodes = isinstance(config, dict) and "custom_nodes" in config
+        had_rules = isinstance(config, dict) and "validation_rules" in config
         snap = normalize(config, keep_apply_to_all=False)
+        if not had_nodes:
+            # A per-upload choice only covers built-in steps; custom steps
+            # always come from the saved pipeline.
+            snap["custom_nodes"] = saved.get("custom_nodes", [])
+        if not had_rules:
+            # Same for the customer's validation rules.
+            snap["validation_rules"] = saved.get("validation_rules", [])
     os.makedirs(PIPELINE_RUNS_DIR, exist_ok=True)
     path = _snapshot_path(document_id)
     tmp = path + ".tmp"
@@ -270,8 +292,25 @@ def step_options(document_id: str | None, step_key: str | None) -> dict | None:
 
 
 def workflow_input(snapshot: dict) -> dict:
-    """The compact form passed to the workflow: {step_key: enabled}."""
-    return {k: bool(v.get("enabled", True)) for k, v in snapshot["steps"].items()}
+    """
+    The compact form passed to the workflow: {step_key: enabled}, plus
+    "custom.<slot>": True for every slot holding an enabled custom step. The
+    workflow only needs to know *whether* to run a slot; the activity reads
+    the node definitions from the snapshot itself.
+    """
+    out = {k: bool(v.get("enabled", True)) for k, v in snapshot["steps"].items()}
+    for node in snapshot.get("custom_nodes") or []:
+        if node.get("enabled", True):
+            out[f"custom.{node['zone']}"] = True
+    if any(r.get("enabled", True) for r in snapshot.get("validation_rules") or []):
+        # Only whether to run them; the activity reads the rules from the snapshot.
+        out["validation_rules"] = True
+    return out
+
+
+def custom_nodes_for(document_id: str) -> list[dict]:
+    snap = read_snapshot(document_id)
+    return (snap or {}).get("custom_nodes") or []
 
 
 def parse_upload_config(raw: str | None) -> dict | None:

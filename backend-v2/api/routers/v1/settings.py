@@ -192,8 +192,27 @@ async def get_document_pipeline(document_id: str):
     pipeline settings existed; the UI then shows every step, as before.
     """
     from utils.pipeline_config import read_snapshot, workflow_input
+    from utils.custom_nodes import node_kind
     snap = read_snapshot(document_id)
-    return {"document_id": document_id, "steps": workflow_input(snap) if snap else None}
+    # The custom steps frozen into this document's run, in canvas order —
+    # switched-off steps never run, so they are not drawn.
+    custom = [
+        {"id": n.get("id"), "name": n.get("name"), "zone": n.get("zone"),
+         "kind": node_kind(n), "on_fail": n.get("on_fail")}
+        for n in ((snap or {}).get("custom_nodes") or []) if n.get("enabled", True)
+    ]
+    # The customer's validation rules frozen into this run — drawn above the
+    # Validation step in the live pipeline.
+    rules = [
+        {"id": r.get("id"), "name": r.get("name"), "kind": node_kind(r), "on_fail": r.get("on_fail")}
+        for r in ((snap or {}).get("validation_rules") or []) if r.get("enabled", True)
+    ]
+    return {
+        "document_id": document_id,
+        "steps": workflow_input(snap) if snap else None,
+        "custom_steps": custom,
+        "validation_rules": rules,
+    }
 
 
 @router.get("/settings/pipeline/catalog")

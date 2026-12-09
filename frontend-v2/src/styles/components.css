@@ -383,7 +383,7 @@ tbody tr:hover .row-arrow { opacity: 1; color: var(--accent); }
 }
 
 /* ─── Pipeline Steps ────────────────────────────── */
-.pipeline { display: flex; align-items: center; gap: 0; padding: 16px 0; overflow-x: auto; }
+.pipeline { display: flex; align-items: flex-start; gap: 0; padding: 16px 0; overflow-x: auto; }
 .pipeline-step {
   display: flex; flex-direction: column; align-items: center; gap: 8px;
   flex: 1; min-width: 80px; position: relative;
@@ -420,6 +420,81 @@ tbody tr:hover .row-arrow { opacity: 1; color: var(--accent); }
 .step-label { font-size: var(--text-xs); color: var(--muted); font-weight: 500; text-align: center; }
 .pipeline-step.done .step-label { color: var(--success); }
 .pipeline-step.running .step-label { color: var(--accent); }
+
+/* Custom steps from the Pipeline Builder: dashed ring in the step's kind
+   colour (No AI teal / AI purple / Hybrid pink), outcome colours once run. */
+.pipeline-step.custom { --kind: #0d9488; --kind-soft: rgba(13,148,136,0.10); }
+.pipeline-step.custom.kind-ai { --kind: #7c3aed; --kind-soft: rgba(124,58,237,0.10); }
+.pipeline-step.custom.kind-hybrid { --kind: #db2777; --kind-soft: rgba(219,39,119,0.10); }
+.pipeline-step.custom .step-circle {
+  border: 1.5px dashed var(--kind); background: var(--kind-soft); color: var(--kind);
+}
+.pipeline-step.custom .step-label {
+  color: var(--kind); max-width: 120px; overflow: hidden; text-overflow: ellipsis;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.step-tag {
+  margin-top: -4px; font-size: 10px; font-weight: 600; letter-spacing: 0.02em;
+  color: var(--kind); background: var(--kind-soft); border-radius: 999px; padding: 1px 7px;
+  white-space: nowrap;
+}
+.pipeline-step.custom.done .step-circle {
+  border-style: solid; border-color: var(--success); background: var(--success-dim);
+  color: var(--success); box-shadow: 0 0 12px rgba(16,185,129,0.30);
+}
+.pipeline-step.custom.done .step-label { color: var(--success); }
+.pipeline-step.custom.error .step-circle { border-style: solid; border-color: var(--danger); background: var(--danger-dim); color: var(--danger); }
+.pipeline-step.custom.error .step-label { color: var(--danger); }
+.pipeline-step.custom.warn .step-circle,
+.pipeline-step.custom.flag .step-circle { border-style: solid; border-color: var(--warn); background: var(--warn-dim); color: var(--warn); }
+.pipeline-step.custom.warn .step-label,
+.pipeline-step.custom.flag .step-label { color: var(--warn); }
+.pipeline-step.custom.skipped .step-circle { border-style: dashed; border-color: var(--border); background: var(--surface); color: var(--muted); }
+.pipeline-step.custom.skipped .step-label { color: var(--muted); }
+.pipeline-step.custom.warn::after,
+.pipeline-step.custom.flag::after { background: var(--warn); }
+
+/* Customer validation rules: a box above the Validation step with an arrow
+   pointing up into it. --rules-h (set inline) is the box + arrow height; every
+   other step is pushed down by it so the circles and connectors stay level. */
+.pipeline.with-rules .pipeline-step { padding-top: var(--rules-h); }
+.pipeline.with-rules .pipeline-step.has-rules { padding-top: 0; }
+.pipeline.with-rules .pipeline-step:not(:last-child)::after { top: calc(19px + var(--rules-h)); }
+.vr-stack {
+  height: var(--rules-h); width: 100%; box-sizing: border-box;
+  display: flex; flex-direction: column; align-items: center; margin-bottom: -8px;
+}
+.vr-box {
+  flex: 1; width: calc(100% - 10px); max-width: 190px; box-sizing: border-box;
+  border: 1.5px dashed var(--accent); border-radius: 10px; background: var(--accent-dim);
+  padding: 5px 7px; overflow: hidden; display: flex; flex-direction: column; gap: 3px;
+}
+.vr-head {
+  display: flex; align-items: center; gap: 4px; height: 18px;
+  font-size: 10px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent);
+}
+.vr-rule {
+  --kind: #0d9488; --kind-soft: rgba(13,148,136,0.10);
+  display: flex; align-items: center; gap: 5px; height: 18px; padding: 0 6px;
+  border-radius: 6px; background: var(--surface); border: 1px solid var(--border);
+  font-size: 10.5px; color: var(--text-dim); min-width: 0;
+}
+.vr-rule svg { color: var(--kind); flex-shrink: 0; }
+.vr-rule.kind-ai { --kind: #7c3aed; --kind-soft: rgba(124,58,237,0.10); }
+.vr-rule.kind-hybrid { --kind: #db2777; --kind-soft: rgba(219,39,119,0.10); }
+.vr-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.vr-kind { font-size: 9px; font-weight: 700; color: var(--kind); background: var(--kind-soft); border-radius: 999px; padding: 0 5px; flex-shrink: 0; }
+.vr-rule.done { border-color: var(--success-border, var(--success)); }
+.vr-rule.done svg { color: var(--success); }
+.vr-rule.error { border-color: var(--danger); background: var(--danger-dim); }
+.vr-rule.error svg { color: var(--danger); }
+.vr-rule.warn, .vr-rule.flag { border-color: var(--warn); background: var(--warn-dim); }
+.vr-rule.warn svg, .vr-rule.flag svg { color: var(--warn); }
+.vr-rule.skipped { opacity: 0.55; }
+.vr-more { font-size: 10px; color: var(--muted); padding-left: 4px; height: 14px; }
+.vr-arrow { flex-shrink: 0; }
+.vr-arrow line { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 3 2; }
+.vr-arrow path { fill: var(--accent); }
 
 /* ─── Progress Bar ──────────────────────────────── */
 .progress-bar {

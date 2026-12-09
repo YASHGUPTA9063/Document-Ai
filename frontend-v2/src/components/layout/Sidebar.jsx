@@ -4,8 +4,7 @@ import {
   LayoutDashboard, Upload, Cpu, FileSearch,
   CheckCircle, FileText, Bot, BarChart2,
   ChevronLeft, ChevronRight, Settings, FileCode,
-  ClipboardList, Shield, MessageSquare
-} from 'lucide-react';
+  ClipboardList, Shield, MessageSquare, Workflow } from 'lucide-react';
 import { useApp } from '../../store/AppStore';
 
 const navSections = [
@@ -49,6 +48,7 @@ const navSections = [
   {
     label: 'System',
     items: [
+      { label: 'Pipeline Builder', icon: Workflow, to: '/pipeline-builder' },
       { label: 'Settings', icon: Settings, to: '/settings' },
     ],
   },

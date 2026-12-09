@@ -16,6 +16,7 @@ import { ClaimWorkflow } from './pages/ClaimWorkflow';
 import { KycVerdict }    from './pages/KycVerdict';
 import { KycProcess }    from './pages/KycProcess';
 import { Chat }          from './pages/Chat';
+import { PipelineBuilder } from './pages/PipelineBuilder';
 
 const router = createBrowserRouter([
   {
@@ -37,6 +38,7 @@ const router = createBrowserRouter([
       { path: 'kyc-verdict',     element: <KycVerdict /> },
       { path: 'kyc-process',     element: <KycProcess /> },
       { path: 'chat',            element: <Chat /> },
+      { path: 'pipeline-builder', element: <PipelineBuilder /> },
     ],
   },
 ]);

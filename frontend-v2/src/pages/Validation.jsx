@@ -6,6 +6,7 @@ import { useApp } from '../store/AppStore';
 import { useDocumentList } from '../hooks/useDocumentList';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { Modal } from '../components/ui/Modal';
+import { CustomChecksPanel } from '../components/pipeline/CustomChecksPanel';
 
 function parseArrayOfText(value) {
   if (value === null || value === undefined) return null;
@@ -538,6 +539,9 @@ function ReviewCard({ doc, onAction }) {
             </ul>
           </div>
         )}
+
+        {/* Customer validation rules and custom steps — which passed, which failed and why. */}
+        <CustomChecksPanel documentId={doc.id} />
 
         {/* Extracted fields summary */}
         {extracted?.validated_data && (
