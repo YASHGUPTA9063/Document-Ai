@@ -19,7 +19,7 @@ import pathlib
 _TMP_DIR = tempfile.mkdtemp(prefix="docai-tests-")
 _DB_PATH = pathlib.Path(_TMP_DIR) / "test.db"
 
-os.environ.setdefault("MISTRAL_API_KEY", "test-key")
+os.environ.setdefault("MISTRAL_DEV_API_KEY", "test-key")
 os.environ.setdefault("CLASSIFIER_AGENT_ID", "test-classifier")
 os.environ.setdefault("VALIDATOR_AGENT_ID", "test-validator")
 os.environ.setdefault("REVIEWER_AGENT_ID", "test-reviewer")

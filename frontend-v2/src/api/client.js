@@ -251,6 +251,61 @@ export async function generateTemplateFromSample(templateName, file, isKyc = fal
   return data;
 }
 
+// ─── Template batches (generate templates from many files) ─────
+
+/**
+ * Upload sample files to generate templates from. Analysis runs in the
+ * background; poll getTemplateBatch until status is "ready" (or "failed").
+ * @param {File[]} files
+ * @param {boolean} related - true: all files are the same kind of document → one template.
+ *   false: pages are sorted into categories → one template per category.
+ * @param {string} [templateName] - name for the single template (related uploads only)
+ */
+export async function createTemplateBatch(files, related, templateName = '') {
+  const form = new FormData();
+  files.forEach((f) => form.append('files', f));
+  form.append('related', related ? 'true' : 'false');
+  if (related && templateName.trim()) form.append('template_name', templateName.trim());
+  const { data } = await api.post('/templates/batches', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 120000,
+  });
+  return data;
+}
+
+/** Upload history: one entry per upload, newest first. */
+export async function listTemplateBatches() {
+  const { data } = await api.get('/templates/batches');
+  return data;
+}
+
+export async function getTemplateBatch(batchId) {
+  const { data } = await api.get(`/templates/batches/${batchId}`);
+  return data;
+}
+
+/**
+ * Save a reviewed batch into the templates.
+ * @param {string} batchId
+ * @param {Array<{group_id, include, name, fields, is_kyc, use_vlm}>} groups
+ */
+export async function applyTemplateBatch(batchId, groups) {
+  const { data } = await api.post(`/templates/batches/${batchId}/apply`, { groups });
+  return data;
+}
+
+/** Make one upload's template the one the pipeline uses for its document type. */
+export async function activateBatchTemplate(batchId, key) {
+  const { data } = await api.post(`/templates/batches/${batchId}/templates/${encodeURIComponent(key)}/activate`);
+  return data;
+}
+
+/** Remove an upload slot. Templates already saved from it are kept. */
+export async function deleteTemplateBatch(batchId) {
+  const { data } = await api.delete(`/templates/batches/${batchId}`);
+  return data;
+}
+
 /**
  * Delete a template.
  * @param {string} templateName

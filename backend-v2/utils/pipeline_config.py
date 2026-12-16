@@ -57,7 +57,7 @@ PIPELINE_RUNS_DIR = os.path.join(settings.STORAGE_DIR, "pipeline_runs")
 REASONING_VALUES = ("none", "minimal", "low", "medium", "high", "xhigh")
 
 # Built-in OCR model used by utils/ocr.py when nothing is configured.
-DEFAULT_OCR_MODEL = "mistral-ocr-4-1"
+DEFAULT_OCR_MODEL = settings.OCR_MODEL
 
 # ── Step catalogue ──────────────────────────────────────────────────────────
 # `needs`     model capabilities (Mistral /v1/models `capabilities`) a model

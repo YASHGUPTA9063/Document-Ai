@@ -582,35 +582,60 @@ def evaluate_rule(rule: dict, ctx: dict) -> tuple[bool, str]:
 # ── Model resolution ─────────────────────────────────────────────────────────
 
 def resolve_model(node: dict, needs_vision: bool) -> str:
-    """The concrete model id a node's AI checks call."""
-    if node.get("model"):
-        return node["model"]
-    cls_key = node.get("model_class") or "auto"
-    if cls_key == "auto":
-        cls_key = "balanced"
-    cls = MODEL_CLASS_BY_KEY[cls_key]
+    """
+    The concrete model id a node's AI checks call — always one this deployment
+    actually serves.
+
+    Order: the node's saved model (if the deployment has it) → a model of the
+    node's class (Fast / Balanced / Powerful / Reasoning, matched by family
+    prefix) → a model with the capability the class is about (e.g. any
+    reasoning model for "Reasoning") → any chat model → LLM_TEXT_MODEL.
+    Dedicated deployments often lack whole families (no Ministral, no
+    Magistral), so hard-coded defaults alone are not enough.
+    """
+    from config import settings
     try:
         from platform_core.step_options import list_models
         models, _ = list_models()
-        for m in models:
-            if m.get("family") != "llm" or not m["id"].startswith(tuple(cls["prefixes"])):
-                continue
-            caps = m.get("capabilities") or {}
-            if needs_vision and not caps.get("vision"):
-                continue
-            if not caps.get("completion_chat", True):
-                continue
-            if m["id"].endswith("-latest"):
-                return m["id"]
-        for m in models:
-            if m.get("family") == "llm" and m["id"].startswith(tuple(cls["prefixes"])) \
-                    and (not needs_vision or (m.get("capabilities") or {}).get("vision")):
-                return m["id"]
     except Exception as e:
-        logger.debug(f"[CustomNodes] Model list unavailable, using class default: {e}")
-    if needs_vision and cls_key == "reasoning":
-        return "mistral-small-latest"
-    return cls["default"]
+        logger.debug(f"[CustomNodes] Model list unavailable: {e}")
+        models = []
+    chat = [m for m in models if m.get("family") == "llm"
+            and (m.get("capabilities") or {}).get("completion_chat", True)
+            and (not needs_vision or (m.get("capabilities") or {}).get("vision"))]
+    names = {n for m in models for n in [m["id"], *(m.get("aliases") or [])]}
+
+    def pick(cands):
+        cands = list(cands)
+        latest = [m for m in cands if m["id"].endswith("-latest")]
+        return (latest or cands)[0]["id"] if cands else None
+
+    saved = node.get("model")
+    if saved and (not models or saved in names):
+        return saved
+    if saved:
+        logger.warning(f"[CustomNodes] Model '{saved}' is not available on this deployment; choosing another")
+
+    cls_key = node.get("model_class") or "auto"
+    if cls_key == "auto":
+        cls_key = "balanced"
+    cls = MODEL_CLASS_BY_KEY.get(cls_key, MODEL_CLASS_BY_KEY["balanced"])
+    if not models:
+        return cls["default"] or settings.LLM_TEXT_MODEL
+
+    found = pick(m for m in chat if m["id"].startswith(tuple(cls["prefixes"])))
+    if found:
+        return found
+    # The class's family is missing here — substitute by capability.
+    fallbacks = {
+        "fast": lambda m: m["id"].startswith(("mistral-small", "ministral-")),
+        "reasoning": lambda m: (m.get("capabilities") or {}).get("reasoning"),
+        "powerful": lambda m: m["id"].startswith(("mistral-large", "mistral-medium")),
+        "balanced": lambda m: m["id"].startswith(("mistral-small", "mistral-medium")),
+    }
+    test = fallbacks.get(cls_key)
+    found = pick(m for m in chat if test and test(m)) or pick(chat)
+    return found or settings.LLM_TEXT_MODEL
 
 
 def estimate_seconds(nodes: list[dict]) -> float:

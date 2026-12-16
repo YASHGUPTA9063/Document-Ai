@@ -9,6 +9,7 @@ frontend posts to /workflow/{workflowRunId}/resume/... and the value is a
 Mistral execution ID.
 """
 
+import json
 import logging
 
 from fastapi import APIRouter, HTTPException
@@ -19,6 +20,43 @@ from api.deps import get_mistral_client
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Workflow"])
+
+# Every human gate's input model. A pending input names the model it expects
+# (Mistral validates the submitted payload against it), so the resume
+# endpoints can answer the right gate and refuse the wrong one clearly.
+_GATE_MODELS = {
+    "DuplicateDecisionRequest": "duplicate check",
+    "ReviewerDecisionRequest": "human review",
+    "SplitDecisionRequest": "split review",
+    "ChecklistDecisionRequest": "checklist review",
+}
+
+
+def _pick_task(pending_inputs: list, expected: str) -> str:
+    """
+    task_id of the pending input for the `expected` gate model.
+
+    Falls back to the first pending input when the inputs carry no model
+    name. If they name a different gate, raises 409 instead of submitting a
+    payload that the workflow would reject with an opaque validation error.
+    """
+    if not pending_inputs:
+        raise HTTPException(status_code=409, detail="No pending inputs found. Workflow may not be paused yet.")
+    named = []
+    for p in pending_inputs:
+        blob = json.dumps(p, default=str)
+        hits = [m for m in _GATE_MODELS if m in blob]
+        if expected in hits:
+            return p["task_id"]
+        named.extend(hits)
+    if named:
+        gate = _GATE_MODELS[named[0]]
+        raise HTTPException(
+            status_code=409,
+            detail=f"This document is waiting for a {gate} decision, not a "
+                   f"{_GATE_MODELS[expected]} one. Refresh the page and use the buttons shown.",
+        )
+    return pending_inputs[0]["task_id"]
 
 
 @router.post("/workflow/{workflow_run_id}/resume/duplicate")
@@ -39,9 +77,7 @@ async def resume_duplicate(workflow_run_id: str, decision: DuplicateDecisionRequ
             name="__get_pending_inputs",
         )
         pending_inputs = (query_result.result or {}).get("pending_inputs", [])
-        if not pending_inputs:
-            raise HTTPException(status_code=409, detail="No pending inputs found. Workflow may not be paused yet.")
-        task_id = pending_inputs[0]["task_id"]
+        task_id = _pick_task(pending_inputs, "DuplicateDecisionRequest")
 
         # Step 2: submit the decision
         await client.workflows.executions.update_workflow_execution_async(
@@ -72,9 +108,7 @@ async def resume_review(workflow_run_id: str, decision: ReviewerDecisionRequest)
             name="__get_pending_inputs",
         )
         pending_inputs = (query_result.result or {}).get("pending_inputs", [])
-        if not pending_inputs:
-            raise HTTPException(status_code=409, detail="No pending inputs found. Workflow may not be paused yet.")
-        task_id = pending_inputs[0]["task_id"]
+        task_id = _pick_task(pending_inputs, "ReviewerDecisionRequest")
 
         # Step 2: submit the decision
         await client.workflows.executions.update_workflow_execution_async(

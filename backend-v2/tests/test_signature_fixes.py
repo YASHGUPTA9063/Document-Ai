@@ -18,7 +18,7 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Set minimal environment so config.py doesn't blow up at import time
-os.environ.setdefault("MISTRAL_API_KEY", "test-key")
+os.environ.setdefault("MISTRAL_DEV_API_KEY", "test-key")
 os.environ.setdefault("CLASSIFIER_AGENT_ID", "test-classifier")
 os.environ.setdefault("VALIDATOR_AGENT_ID", "test-validator")
 os.environ.setdefault("REVIEWER_AGENT_ID", "test-reviewer")

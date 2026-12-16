@@ -1,3 +1,4 @@
+import re
 import os
 import json
 import logging
@@ -217,21 +218,42 @@ def build_json_schema_from_fields(fields_list: list) -> dict:
         desc = f.get("description", "")
         is_required = f.get("required", False)
 
-        if "array" in f_type or f_type == "list":
+        if "array" in f_type and "text" in f_type:
+            # "Array of Text": a plain list of strings.
+            properties[key] = {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": desc,
+            }
+        elif "array" in f_type or f_type == "list":
+            # "Array of Objects" = a table of ANY shape (line items, vehicle
+            # categories, innings, transactions …). Strict json_schema needs
+            # fixed properties, so each row is a list of {column, value} cells
+            # named after the table's own headers; _unpack_table_rows() turns
+            # them back into ordinary {column: value} rows after the call.
             properties[key] = {
                 "type": "array",
                 "items": {
                     "type": "object",
                     "properties": {
-                        "description": {"type": "string", "description": "Item description or label"},
-                        "quantity": {"type": "string", "description": "Quantity or count of items"},
-                        "unit_price": {"type": "string", "description": "Price per unit"},
-                        "amount": {"type": "string", "description": "Total amount for the item line"}
+                        "cells": {
+                            "type": "array",
+                            "description": "One entry per column of this row",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "column": {"type": "string", "description": "The column's header from this table, in snake_case (a header 'Valid Until' becomes valid_until)"},
+                                    "value": {"type": "string", "description": "The cell's value exactly as printed; empty string if blank"},
+                                },
+                                "required": ["column", "value"],
+                                "additionalProperties": False,
+                            },
+                        }
                     },
-                    "required": ["description", "quantity", "unit_price", "amount"],
-                    "additionalProperties": False
+                    "required": ["cells"],
+                    "additionalProperties": False,
                 },
-                "description": desc
+                "description": (desc + " " if desc else "") + "One item per table row; use the same column names for every row.",
             }
         else:
             # Required fields: plain string. Optional fields: string|null so model can signal absence.
@@ -273,6 +295,36 @@ def build_ocr_prompt_from_fields(fields_list: list) -> str:
     )
 
 
+def _snake(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(name or "").strip().lower()).strip("_") or "value"
+
+
+def _unpack_table_rows(result, fields_list: list):
+    """
+    Turn table fields from the schema's [{cells: [{column, value}]}] form into
+    ordinary rows [{column: value}], for every "Array of Objects" field.
+    Anything already in row form is left alone.
+    """
+    if not isinstance(result, dict):
+        return result
+    table_keys = {f["key"] for f in fields_list or []
+                  if "array" in str(f.get("type", "")).lower() and "text" not in str(f.get("type", "")).lower()}
+    for key in table_keys:
+        rows = result.get(key)
+        if not isinstance(rows, list):
+            continue
+        out = []
+        for row in rows:
+            cells = row.get("cells") if isinstance(row, dict) else None
+            if isinstance(cells, list):
+                out.append({_snake(c.get("column")): c.get("value")
+                            for c in cells if isinstance(c, dict) and c.get("column")})
+            else:
+                out.append(row)
+        result[key] = out
+    return result
+
+
 def _chat_extract_fields(raw_markdown: str, fields_list: list, doc_type: str) -> dict:
     """
     Step 2 of the two-step extraction pipeline.
@@ -304,7 +356,7 @@ def _chat_extract_fields(raw_markdown: str, fields_list: list, doc_type: str) ->
                 max_tokens=settings.LLM_MAX_TOKENS
             )
             # Reasoning models return content as [ThinkChunk, TextChunk], not a str.
-            return _parse_json_response(resp.choices[0].message.content)
+            return _unpack_table_rows(_parse_json_response(resp.choices[0].message.content), fields_list)
         except Exception as e:
             logger.warning(f"_chat_extract_fields attempt {attempt + 1} failed: {e}")
             if attempt == 2:

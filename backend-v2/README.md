@@ -90,7 +90,7 @@ python -m venv .venv
 source .venv/Scripts/activate        # Windows; use .venv/bin/activate elsewhere
 pip install -r requirements.txt
 
-cp .env.example .env                 # then fill in MISTRAL_API_KEY + agent IDs
+cp .env.example .env                 # then fill in MISTRAL_DEV_API_KEY + agent IDs
 # .env: EXECUTION_MODE=inline
 #       RUN_WORKFLOW_WORKER_IN_API=true
 #       DATABASE_URL=sqlite+aiosqlite:///./doc_workflow.db

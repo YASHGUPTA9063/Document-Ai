@@ -10,12 +10,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import AliasChoices, Field, ValidationError, field_validator
 
 class Settings(BaseSettings):
-    # Accepts either MISTRAL_API_KEY=... or api_key="..." in .env
+    # Read from MISTRAL_DEV_API_KEY in .env. The older names MISTRAL_API_KEY /
+    # api_key are still accepted as a fallback so old .env files keep working.
     MISTRAL_API_KEY: str = Field(..., description="Mistral API Key",
-                                 validation_alias=AliasChoices("MISTRAL_API_KEY", "api_key"))
-    # Accepts either MISTRAL_BASE_URL=... or base_url="..." in .env
+                                 validation_alias=AliasChoices("MISTRAL_DEV_API_KEY", "MISTRAL_API_KEY", "api_key"))
+    # Read from MISTRAL_DEV_BASE_URL in .env (fallback: MISTRAL_BASE_URL / base_url).
     MISTRAL_BASE_URL: str = Field("https://api.mistral.ai", description="Mistral API base URL",
-                                  validation_alias=AliasChoices("MISTRAL_BASE_URL", "base_url"))
+                                  validation_alias=AliasChoices("MISTRAL_DEV_BASE_URL", "MISTRAL_BASE_URL", "base_url"))
     STORAGE_DIR: str = Field("./storage", description="Directory for file storage")
     DATABASE_URL: str = Field("sqlite+aiosqlite:///./doc_workflow.db", description="Database URL")
     APP_HOST: str = Field("0.0.0.0", description="FastAPI host")
@@ -82,6 +83,10 @@ class Settings(BaseSettings):
     # locating the photo / signature, checkbox checks, the visual re-extraction
     # fallback — stay on large.
     LLM_TEXT_MODEL: str = Field("mistral-medium-latest", description="Model for text-only chat calls (field extraction, KYC form details, template generation, KYC verdict)")
+    # OCR model for every Mistral OCR call (document text, KYC form tables,
+    # signature / photo location). "mistral-ocr-latest" is the alias every
+    # Mistral deployment serves; pin a dated version here if you need one.
+    OCR_MODEL: str = Field("mistral-ocr-latest", description="Mistral OCR model used for all OCR calls")
     LLM_VISION_MODEL: str = Field("mistral-large-latest", description="Model for image chat calls (photo / signature location, checkbox checks, visual re-extraction fallback)")
 
     # Agent IDs
@@ -168,15 +173,18 @@ class Settings(BaseSettings):
 try:
     settings = Settings()
 except ValidationError as e:
-    print("Startup Error: Missing required environment variables. Ensure all Agent IDs and MISTRAL_API_KEY are provided in .env.")
+    print("Startup Error: Missing required environment variables. Ensure all Agent IDs and MISTRAL_DEV_API_KEY are provided in .env.")
     print(e)
     import sys
     sys.exit(1)
 
 # Publish the resolved values under the names other components read:
-#   MISTRAL_API_KEY -> platform.yaml "${MISTRAL_API_KEY}" and the mistralai.workflows SDK
-#   SERVER_URL      -> mistralai.workflows SDK (WorkerConfig.server_url)
+#   MISTRAL_DEV_API_KEY / MISTRAL_DEV_BASE_URL -> platform.yaml placeholders
+#   MISTRAL_API_KEY / SERVER_URL -> the mistralai.workflows SDK, which reads
+#   these standard names itself (WorkerConfig), so they must stay set too.
 settings.MISTRAL_BASE_URL = settings.MISTRAL_BASE_URL.rstrip("/")
+os.environ["MISTRAL_DEV_API_KEY"] = settings.MISTRAL_API_KEY
+os.environ["MISTRAL_DEV_BASE_URL"] = settings.MISTRAL_BASE_URL
 os.environ["MISTRAL_API_KEY"] = settings.MISTRAL_API_KEY
 os.environ["MISTRAL_BASE_URL"] = settings.MISTRAL_BASE_URL
 os.environ["SERVER_URL"] = settings.MISTRAL_BASE_URL

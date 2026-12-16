@@ -27,6 +27,7 @@ from .settings import router as settings_router
 from .chat import router as chat_router
 from .pipeline_nodes import router as pipeline_nodes_router
 from .validation_rules import router as validation_rules_router
+from .template_batches import router as template_batches_router
 
 # Order matters: literal paths must be registered before any pattern that
 # could swallow them.
@@ -35,6 +36,9 @@ ROUTERS = [
     claims_router,
     kyc_router,
     workflow_router,
+    # Before settings_router, whose /templates/{template_name} must not get
+    # first look at /templates/batches.
+    template_batches_router,
     settings_router,
     chat_router,
     pipeline_nodes_router,

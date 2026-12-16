@@ -214,10 +214,17 @@ def deprecated_models() -> dict[str, dict]:
 
 
 def _supports_reasoning(model_id: str | None) -> bool:
-    """True unless the catalogue positively says the model cannot reason."""
+    """True unless the catalogue (or an earlier API refusal) says the model cannot reason."""
     if not model_id:
         return True
+    if model_id in _no_reasoning:
+        return False
     models = _catalog_cache.get("models")
+    if not models:
+        # Processes that never opened the settings page (the workflow worker)
+        # have no catalogue yet: load it (cached 10 min) instead of assuming
+        # every model reasons. If listing fails, fall back to trying.
+        models, _ = list_models()
     if not models:
         return True
     for m in models:
@@ -300,6 +307,14 @@ import re as _re
 
 _EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh"]
 _allowed_efforts: dict[str, list[str]] = {}
+# Models the API told us take no reasoning_effort at all ("reasoning_effort is
+# not enabled for this model") — later calls skip the parameter.
+_no_reasoning: set[str] = set()
+
+
+def _reasoning_not_enabled(err: Exception) -> bool:
+    low = str(err).lower()
+    return "reasoning_effort" in low and "not enabled" in low
 def _parse_allowed(err: Exception) -> list[str] | None:
     """
     Allowed levels from a "reasoning_effort … not supported" error.
@@ -335,7 +350,14 @@ def _pre_adapt(model: str | None, effort: str) -> str:
 
 
 def _adapt_after_error(model: str | None, effort: str, err: Exception) -> str | None:
-    """New level to retry with, or None when the error is not about reasoning."""
+    """
+    New level to retry with, "" to retry WITHOUT reasoning_effort, or None
+    when the error is not about reasoning (the caller re-raises).
+    """
+    if effort and _reasoning_not_enabled(err):
+        _no_reasoning.add(model or "")
+        logger.warning(f"[StepOptions] {model or 'model'} does not take reasoning_effort; retrying without it")
+        return ""
     allowed = _parse_allowed(err)
     if not effort or not allowed:
         return None
@@ -381,6 +403,14 @@ def _log(plan: dict, route: str, model: str | None, effort: str):
     )
 
 
+def _with_effort(kwargs: dict, effort: str) -> dict:
+    """kwargs with reasoning_effort set, or removed when effort is empty."""
+    out = {k: v for k, v in kwargs.items() if k != "reasoning_effort"}
+    if effort:
+        out["reasoning_effort"] = effort
+    return out
+
+
 async def call_agent_async(original_fn, kwargs: dict):
     """Run agents.complete_async, applying the current step's overrides."""
     plan = _plan(kwargs)
@@ -414,7 +444,7 @@ async def call_agent_async(original_fn, kwargs: dict):
         retry = _adapt_after_error(agent_model, effort, e)
         if retry is None:
             raise
-        resp = await original_fn(**{**kwargs, "reasoning_effort": retry})
+        resp = await original_fn(**_with_effort(kwargs, retry))
     return strip_thinking(resp)
 
 
@@ -450,7 +480,7 @@ def call_agent_sync(original_fn, kwargs: dict):
         retry = _adapt_after_error(agent_model, effort, e)
         if retry is None:
             raise
-        return strip_thinking(original_fn(**{**kwargs, "reasoning_effort": retry}))
+        return strip_thinking(original_fn(**_with_effort(kwargs, retry)))
 
 
 def prepare_ocr_kwargs(kwargs: dict) -> dict:
@@ -500,5 +530,5 @@ async def chat_complete_adaptive(model: str, effort: str = "", **kwargs):
         if retry is None:
             raise
         effort = retry
-        resp = await client.chat.complete_async(model=model, reasoning_effort=effort, **kwargs)
+        resp = await client.chat.complete_async(model=model, **_with_effort(kwargs, effort))
     return strip_thinking(resp), effort

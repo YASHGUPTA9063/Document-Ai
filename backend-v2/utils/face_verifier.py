@@ -14,7 +14,7 @@ After all three complete, a Judge agent receives their outputs and returns a ver
 Adapted from the standalone agentic_face_match.py shared by the team.
 
 Requires:
-    - MISTRAL_API_KEY environment variable
+    - MISTRAL_DEV_API_KEY environment variable
     - pip install mistralai opencv-python-headless pillow numpy
 """
 

@@ -24,16 +24,24 @@ def _resolve_env_vars(value: Any) -> Any:
     Recursively resolve ${ENV_VAR} references in config values.
 
     Examples:
-        "${MISTRAL_API_KEY}" → actual value from os.environ
+        "${MISTRAL_DEV_API_KEY}" → actual value from os.environ
         "postgresql://${DB_HOST}:5432" → "postgresql://localhost:5432"
     """
     if isinstance(value, str):
         pattern = re.compile(r"\$\{([^}]+)\}")
         matches = pattern.findall(value)
-        # .env may use the short names api_key / base_url instead
-        aliases = {"MISTRAL_API_KEY": "api_key", "MISTRAL_BASE_URL": "base_url"}
+        # Older .env files use MISTRAL_API_KEY / api_key (and the base-URL
+        # equivalents) instead of the MISTRAL_DEV_* names; accept those too.
+        aliases = {
+            "MISTRAL_DEV_API_KEY": ("MISTRAL_API_KEY", "api_key"),
+            "MISTRAL_DEV_BASE_URL": ("MISTRAL_BASE_URL", "base_url"),
+            "MISTRAL_API_KEY": ("MISTRAL_DEV_API_KEY", "api_key"),
+            "MISTRAL_BASE_URL": ("MISTRAL_DEV_BASE_URL", "base_url"),
+        }
         for var_name in matches:
-            env_val = os.environ.get(var_name, "") or os.environ.get(aliases.get(var_name, ""), "")
+            env_val = os.environ.get(var_name, "")
+            for alt in aliases.get(var_name, ()):
+                env_val = env_val or os.environ.get(alt, "")
             if not env_val:
                 logger.warning(f"[Config] Environment variable '{var_name}' not set")
             value = value.replace(f"${{{var_name}}}", env_val)

@@ -1,14 +1,25 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   FileCode, Plus, RotateCcw, Edit2, Trash2, Calendar, 
   Type, Hash, ToggleLeft, List, Table, Check, X, Search, 
   AlertCircle, CheckCircle2, ChevronRight, Image, ShieldCheck,
-  Crop, Eye
+  Crop, Eye, Files
 } from 'lucide-react';
 import { Modal } from '../components/ui/Modal';
 import { RegionSelector } from '../components/ui/RegionSelector';
 import { useApp } from '../store/AppStore';
-import { getTemplates, saveTemplates, generateTemplateFromSample, deleteTemplate } from '../api/client';
+import {
+  getTemplates, saveTemplates, generateTemplateFromSample, deleteTemplate,
+  listTemplateBatches, deleteTemplateBatch, activateBatchTemplate,
+} from '../api/client';
+import {
+  BatchUploadModal, BatchReviewModal, UploadFolders, FolderView, TemplateSources,
+} from '../components/templates/TemplateBatches';
+
+// The single-sample "Create Template" flow is hidden: templates are made with
+// "Generate from Files". Its modal, handlers and the /templates/generate API
+// are left in place — set this to true to bring the button back.
+const SHOW_SINGLE_SAMPLE_CREATE = false;
 
 const DEFAULT_TEMPLATES = {};
 
@@ -56,6 +67,13 @@ export function Templates() {
   const [regionsDraft, setRegionsDraft] = useState({ signature: null, photo: null });
   const [savingRegions, setSavingRegions] = useState(false);
 
+  // Generate-from-files: upload history slots, the upload modal, the review modal
+  const [batches, setBatches] = useState([]);
+  const [batchUploadOpen, setBatchUploadOpen] = useState(false);
+  const [reviewBatchId, setReviewBatchId] = useState(null);
+  // Which folder is open: null = All templates, else an upload's batch id
+  const [folderId, setFolderId] = useState(null);
+
   const regionsPreviewUrl = useMemo(
     () => (regionsSample ? URL.createObjectURL(regionsSample) : null),
     [regionsSample],
@@ -100,6 +118,108 @@ export function Templates() {
         setLoading(false);
       });
   }, [toast, activeTab]);
+
+  const reloadTemplates = useCallback(async () => {
+    try {
+      setTemplates((await getTemplates()) || {});
+    } catch (err) {
+      toast('Failed to reload templates: ' + err.message, 'error');
+    }
+  }, [toast]);
+
+  // Last-seen status per upload, so a finished analysis is announced once.
+  const batchStatusRef = useRef({});
+
+  const refreshBatches = useCallback(async () => {
+    let list;
+    try {
+      list = await listTemplateBatches();
+    } catch {
+      return; // history is secondary; the page works without it
+    }
+    list.forEach((b) => {
+      const was = batchStatusRef.current[b.id];
+      if (was === 'processing' && b.status === 'ready') {
+        toast(`Upload analysed — ${b.groups.length} template${b.groups.length === 1 ? '' : 's'} ready for review`, 'success');
+      } else if (was === 'processing' && b.status === 'failed') {
+        toast(`Template upload failed: ${b.error}`, 'error');
+      }
+    });
+    batchStatusRef.current = Object.fromEntries(list.map((b) => [b.id, b.status]));
+    setBatches(list);
+  }, [toast]);
+
+  useEffect(() => {
+    listTemplateBatches()
+      .then((list) => {
+        batchStatusRef.current = Object.fromEntries(list.map((b) => [b.id, b.status]));
+        setBatches(list);
+      })
+      .catch(() => {});
+  }, []);
+
+  // Poll only while an upload is still being analysed.
+  const anyProcessing = batches.some((b) => b.status === 'processing');
+  useEffect(() => {
+    if (!anyProcessing) return undefined;
+    const t = setInterval(refreshBatches, 3000);
+    return () => clearInterval(t);
+  }, [anyProcessing, refreshBatches]);
+
+  const handleBatchCreated = (batch) => {
+    setBatchUploadOpen(false);
+    batchStatusRef.current[batch.id] = batch.status;
+    setBatches((prev) => [batch, ...prev.filter((b) => b.id !== batch.id)]);
+  };
+
+  const handleBatchApplied = async (res) => {
+    setReviewBatchId(null);
+    await Promise.all([reloadTemplates(), refreshBatches()]);
+    // Open the upload's own folder so the customer sees what was just saved.
+    setFolderId(res?.batch?.id || null);
+  };
+
+  const handleActivate = async (batchId, key) => {
+    try {
+      const updated = await activateBatchTemplate(batchId, key);
+      await Promise.all([reloadTemplates(), refreshBatches()]);
+      const name = updated.templates?.[key]?.name || key;
+      toast(`“${name}” from this upload is now used by the pipeline`, 'success');
+    } catch (err) {
+      toast('Could not activate: ' + err.message, 'error');
+    }
+  };
+
+  const handleDeleteBatch = async (batch) => {
+    let msg = 'Discard this upload? Nothing from it has been saved.';
+    if (batch.status === 'applied') {
+      const tpls = Object.entries(batch.templates || {});
+      const names = tpls.map(([k, t]) => t.name || k);
+      const live = tpls.filter(([, t]) => t.active).map(([k, t]) => t.name || k);
+      msg = `Delete this upload folder and everything in it?\n\n`
+        + (names.length ? `Templates deleted: ${names.join(', ')}\n` : '')
+        + (live.length
+          ? `In use by the pipeline — also removed: ${live.join(', ')}\n`
+            + 'Documents of these types will no longer use a template until you create or activate another.\n'
+          : '')
+        + '\nThis cannot be undone.';
+    }
+    if (!window.confirm(msg)) return;
+    try {
+      const res = await deleteTemplateBatch(batch.id);
+      setBatches((prev) => prev.filter((b) => b.id !== batch.id));
+      if (folderId === batch.id) setFolderId(null);
+      if (res?.removed_templates?.length) {
+        await reloadTemplates();
+        const pretty = res.removed_templates.map((k) => batch.templates?.[k]?.name || k);
+        toast(`Folder deleted · removed from the pipeline: ${pretty.join(', ')}`, 'success');
+      } else {
+        toast('Folder deleted', 'success');
+      }
+    } catch (err) {
+      toast('Could not remove upload: ' + err.message, 'error');
+    }
+  };
 
   const currentFields = useMemo(() => {
     const t = templates[activeTab];
@@ -370,6 +490,7 @@ export function Templates() {
   }
 
   const templateKeys = Object.keys(templates);
+  const openFolder = folderId ? batches.find((b) => b.id === folderId && b.templates) : null;
 
   return (
     <div className="page anim-slide-in">
@@ -380,7 +501,7 @@ export function Templates() {
             Configure target fields for standard Document Processing workflows. Adding or editing fields here dictates which elements the underlying extraction agents look for.
           </p>
           
-          {templateKeys.length > 0 && (
+          {!openFolder && templateKeys.length > 0 && (
             <div style={{ display: 'flex', gap: 12, marginTop: 12, flexWrap: 'wrap' }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--accent)', background: 'var(--accent-dim)', border: '1px solid rgba(79,110,247,0.2)', borderRadius: 99, padding: '3px 10px' }}>
                 <FileCode size={10} /> {currentFields.length} Total Fields
@@ -397,17 +518,38 @@ export function Templates() {
 
         {/* Global actions */}
         <div style={{ display: 'flex', gap: 8 }}>
-          <button 
-            className="btn btn-primary btn-sm" 
-            onClick={() => setCreateTemplateModalOpen(true)}
-            id="templates-create-template-btn"
+          <button
+            className="btn btn-primary btn-sm"
+            onClick={() => setBatchUploadOpen(true)}
+            id="templates-generate-from-files-btn"
+            title="Upload one or many files; related or unrelated content is sorted into templates"
           >
-            <Plus size={12} /> Create Template
+            <Files size={12} /> Generate from Files
           </button>
+          {SHOW_SINGLE_SAMPLE_CREATE && (
+            <button 
+              className="btn btn-ghost btn-sm" 
+              onClick={() => setCreateTemplateModalOpen(true)}
+              id="templates-create-template-btn"
+            >
+              <Plus size={12} /> Create Template
+            </button>
+          )}
         </div>
       </div>
 
-      {templateKeys.length === 0 ? (
+      <UploadFolders
+        batches={batches}
+        activeCount={templateKeys.length}
+        selected={openFolder ? openFolder.id : null}
+        onSelect={setFolderId}
+        onReview={setReviewBatchId}
+        onDelete={handleDeleteBatch}
+      />
+
+      {openFolder ? (
+        <FolderView key={openFolder.id} batch={openFolder} onActivate={handleActivate} />
+      ) : templateKeys.length === 0 ? (
         <div className="card" style={{ padding: '64px 24px', textAlign: 'center', marginTop: 20 }}>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14, maxWidth: 480, margin: '0 auto' }}>
             <div style={{
@@ -424,14 +566,23 @@ export function Templates() {
             </div>
             <h3 style={{ fontSize: 18, fontWeight: 700, margin: 0, color: 'var(--text)' }}>No Templates Configured</h3>
             <p style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.6, margin: 0 }}>
-              You don't have any document templates set up yet. Upload a sample document to automatically generate a template schema for your document type.
+              You don't have any document templates set up yet. Use Generate from Files to upload one or more sample documents — a template is created for each kind of document found.
             </p>
-            <button 
-              className="btn btn-primary" 
+            {SHOW_SINGLE_SAMPLE_CREATE && (
+              <button 
+                className="btn btn-ghost" 
+                style={{ marginTop: 8 }}
+                onClick={() => setCreateTemplateModalOpen(true)}
+              >
+                <Plus size={14} style={{ marginRight: 6 }} /> Create Template from Sample
+              </button>
+            )}
+            <button
+              className="btn btn-primary"
               style={{ marginTop: 8 }}
-              onClick={() => setCreateTemplateModalOpen(true)}
+              onClick={() => setBatchUploadOpen(true)}
             >
-              <Plus size={14} style={{ marginRight: 6 }} /> Create Template from Sample
+              <Files size={14} style={{ marginRight: 6 }} /> Generate from Files
             </button>
           </div>
         </div>
@@ -471,6 +622,8 @@ export function Templates() {
             );
           })}
           </div>
+
+          <TemplateSources template={templates[activeTab]} />
 
           {/* ── Search Bar & Filter Strip ── */}
           <div className="card" style={{ padding: '12px 16px', display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14, justifyContent: 'space-between', flexWrap: 'wrap' }}>
@@ -866,6 +1019,24 @@ export function Templates() {
       )}
 
       {/* ── Create Template Modal ── */}
+      {batchUploadOpen && (
+        <BatchUploadModal
+          toast={toast}
+          onClose={() => setBatchUploadOpen(false)}
+          onCreated={handleBatchCreated}
+        />
+      )}
+
+      {reviewBatchId && (
+        <BatchReviewModal
+          batchId={reviewBatchId}
+          templates={templates}
+          toast={toast}
+          onClose={() => setReviewBatchId(null)}
+          onApplied={handleBatchApplied}
+        />
+      )}
+
       {createTemplateModalOpen && (
         <Modal
           title="Create Template from Sample Document"

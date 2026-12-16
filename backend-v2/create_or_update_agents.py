@@ -21,10 +21,11 @@ if os.path.exists(env_path):
 else:
     load_dotenv(override=True)
 
-api_key = os.getenv("MISTRAL_API_KEY") or os.getenv("api_key")
-base_url = (os.getenv("MISTRAL_BASE_URL") or os.getenv("base_url") or "https://api.mistral.ai").rstrip("/")
+api_key = os.getenv("MISTRAL_DEV_API_KEY") or os.getenv("MISTRAL_API_KEY") or os.getenv("api_key")
+base_url = (os.getenv("MISTRAL_DEV_BASE_URL") or os.getenv("MISTRAL_BASE_URL") or os.getenv("base_url")
+            or "https://api.mistral.ai").rstrip("/")
 if not api_key:
-    print("ERROR: MISTRAL_API_KEY not found in environment or .env file.")
+    print("ERROR: MISTRAL_DEV_API_KEY not found in environment or .env file.")
     sys.exit(1)
 
 # Import configurations

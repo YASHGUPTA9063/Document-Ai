@@ -19,7 +19,7 @@ providers:
     mistral:
       type: mistral
       params:
-        api_key: "${MISTRAL_API_KEY}"
+        api_key: "${MISTRAL_DEV_API_KEY}"
         model: "mistral-large-latest"
 
     # Second-pass extraction for required template fields that came back
@@ -53,7 +53,7 @@ providers:
     mistral:
       type: mistral_ocr
       params:
-        api_key: "${MISTRAL_API_KEY}"
+        api_key: "${MISTRAL_DEV_API_KEY}"
 
     # tesseract:
     #   type: tesseract
@@ -83,8 +83,8 @@ providers:
     mistral:
       type: mistral_vision
       params:
-        api_key: "${MISTRAL_API_KEY}"
-        model: "pixtral-12b-2409"
+        api_key: "${MISTRAL_DEV_API_KEY}"
+        model: "mistral-large-latest"   # pixtral is retired / absent on dedicated deployments
 
     # openai:
     #   type: openai_vision

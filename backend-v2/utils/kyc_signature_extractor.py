@@ -27,6 +27,7 @@ from platform_core.adapters.resilient_mistral import get_mistral_client
 from platform_core.agent_loop import _parse_json_response
 
 from config import settings
+from utils.file_handler import ocr_document
 from utils.signature_extractor import (
     BboxAnnotation,
     DocumentSignatureAnnotation,
@@ -441,11 +442,8 @@ def extract_signature_and_photo(
     logger.info(f"[Document {document_id}] KYC Path 2: Running Mistral OCR 4 Block Extraction...")
     try:
         ocr_response = client.ocr.process(
-            model="mistral-ocr-latest",
-            document={
-                "type": "document_url",
-                "document_url": resolved_url
-            },
+            model=settings.OCR_MODEL,
+            document=ocr_document(resolved_url),
             include_blocks=True,
             include_image_base64=True,
             bbox_annotation_format=_schema(BboxAnnotation)
@@ -596,11 +594,8 @@ def extract_signature_and_photo(
 
     try:
         ocr_response = client.ocr.process(
-            model="mistral-ocr-latest",
-            document={
-                "type": "document_url",
-                "document_url": resolved_url
-            },
+            model=settings.OCR_MODEL,
+            document=ocr_document(resolved_url),
             include_image_base64=False,
             include_blocks=True,
             document_annotation_format=_schema(DocumentSignatureAnnotation),

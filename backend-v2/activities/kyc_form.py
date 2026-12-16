@@ -23,7 +23,7 @@ from config import settings
 from platform_core.adapters.resilient_mistral import get_mistral_client
 from platform_core.agent_loop import _parse_json_response
 from platform_core.prompts.manager import PromptManager
-from utils.file_handler import get_file_as_base64
+from utils.file_handler import get_file_as_base64, ocr_document
 from utils.ocr import extract_with_ocr
 
 logger = logging.getLogger(__name__)
@@ -58,8 +58,8 @@ def _ocr_text_with_tables(file_path: str) -> str:
 
     mime = mimetypes.guess_type(file_path)[0] or "application/pdf"
     resp = get_mistral_client().ocr.process(
-        model="mistral-ocr-4-1",
-        document={"type": "document_url", "document_url": f"data:{mime};base64,{get_file_as_base64(file_path)}"},
+        model=settings.OCR_MODEL,
+        document=ocr_document(f"data:{mime};base64,{get_file_as_base64(file_path)}"),
         table_format="markdown",
     )
     pages = []

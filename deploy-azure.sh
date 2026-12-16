@@ -18,7 +18,7 @@
 #   ./deploy-azure.sh stop             # stop everything, keep the data
 #
 # Before the first run, backend-v2/.env must hold the real secrets:
-# MISTRAL_API_KEY, MISTRAL_WORKFLOW_ID and the Studio agent IDs.
+# MISTRAL_DEV_API_KEY, MISTRAL_WORKFLOW_ID and the Studio agent IDs.
 #
 # The app is served on port 80 only: nginx serves the UI and proxies
 # /api/ to the backend, so the NSG needs just 22 (SSH) and 80 (HTTP).
@@ -167,11 +167,12 @@ check_backend_env() {
     sed -i 's/\r$//' "$BACKEND_ENV"
 
     local missing=() key value
-    for key in MISTRAL_API_KEY CLASSIFIER_AGENT_ID VALIDATOR_AGENT_ID REVIEWER_AGENT_ID \
+    for key in MISTRAL_DEV_API_KEY CLASSIFIER_AGENT_ID VALIDATOR_AGENT_ID REVIEWER_AGENT_ID \
                SIGNATURE_VISION_AGENT_ID SIGNATURE_JUDGE_AGENT_ID; do
         value=$(env_value "$BACKEND_ENV" "$key")
-        if [ "$key" = "MISTRAL_API_KEY" ] && [ -z "$value" ]; then
-            value=$(env_value "$BACKEND_ENV" "api_key")
+        if [ "$key" = "MISTRAL_DEV_API_KEY" ] && [ -z "$value" ]; then
+            value=$(env_value "$BACKEND_ENV" "MISTRAL_API_KEY")
+            [ -z "$value" ] && value=$(env_value "$BACKEND_ENV" "api_key")
         fi
         if [ -z "$value" ] || [[ "$value" == *xxxxxxxx* ]] || [ "$value" = "your_mistral_api_key_here" ]; then
             missing+=("$key")

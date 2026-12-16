@@ -3,7 +3,7 @@ import json
 import logging
 from platform_core.adapters.resilient_mistral import get_mistral_client
 from config import settings
-from utils.file_handler import get_file_as_base64
+from utils.file_handler import get_file_as_base64, ocr_document
 import docx
 import pypdf
 
@@ -55,6 +55,53 @@ def _as_json_annotation_format(document_annotation_format: dict = None) -> dict:
     return dict(JSON_OBJECT_FORMAT)
 
 
+def inline_tables(page) -> str:
+    """
+    Return the page's markdown with its tables put back in place.
+
+    With table_format set, Mistral OCR returns each table separately in
+    page.tables and leaves only a "[tbl-0.md](tbl-0.md)" link in
+    page.markdown. Without this, everything inside a table (line items,
+    totals, tax lines, buyer/seller blocks laid out as tables) never reaches
+    the extractor or the template generator.
+    """
+    markdown = getattr(page, "markdown", "") or ""
+    for table in getattr(page, "tables", None) or []:
+        t_id = getattr(table, "id", None)
+        t_content = getattr(table, "content", None)
+        if t_id and t_content:
+            markdown = markdown.replace(f"[{t_id}]({t_id})", t_content)
+    return markdown
+
+
+def docx_to_markdown(file_path: str) -> str:
+    """DOCX body as text: paragraphs as lines, tables as markdown pipe tables, in document order."""
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    doc = docx.Document(file_path)
+    out: list[str] = []
+    for child in doc.element.body.iterchildren():
+        tag = child.tag.rsplit("}", 1)[-1]
+        if tag == "p":
+            out.append(Paragraph(child, doc).text)
+        elif tag == "tbl":
+            rows = []
+            for row in Table(child, doc).rows:
+                cells, last = [], None
+                for cell in row.cells:          # merged cells repeat; keep one
+                    if cell._tc is last:
+                        continue
+                    last = cell._tc
+                    cells.append(cell.text.replace("\n", " ").replace("|", "/").strip())
+                rows.append("| " + " | ".join(cells) + " |")
+            if rows:
+                width = rows[0].count("|") - 1
+                rows.insert(1, "|" + "---|" * max(width, 1))
+                out.append("\n".join(rows))
+    return "\n".join(out).strip()
+
+
 def extract_with_ocr(
     file_path: str,
     doc_type: str,
@@ -74,15 +121,14 @@ def extract_with_ocr(
     _, ext = os.path.splitext(file_path.lower())
 
     if ext == ".docx":
-        # Handle DOCX locally, no OCR needed
-        doc = docx.Document(file_path)
-        full_text = []
-        for para in doc.paragraphs:
-            full_text.append(para.text)
+        # Handle DOCX locally, no OCR needed. Paragraphs AND tables, in the
+        # order they appear — a DOCX invoice or form keeps most of its data in
+        # tables, which doc.paragraphs alone silently skips.
+        text = docx_to_markdown(file_path)
         return {
-            "raw_text": "\n".join(full_text),
+            "raw_text": text,
             "confidence": 1.0, # 100% confidence for direct text extraction
-            "pages": [{"markdown": "\n".join(full_text)}],
+            "pages": [{"markdown": text, "index": 0}],
             "document_annotation": None,
             "blocks": []  # DOCX has no spatial layout, citation not supported
         }
@@ -116,11 +162,8 @@ def extract_with_ocr(
 
     # Call Mistral OCR
     ocr_args = {
-        "model": "mistral-ocr-4-1",
-        "document": {
-            "type": "document_url",
-            "document_url": document_url
-        },
+        "model": settings.OCR_MODEL,
+        "document": ocr_document(document_url),
         "confidence_scores_granularity": "word",
         # Render tables in page.markdown as markdown instead of HTML.
         "table_format": TABLE_FORMAT,
@@ -154,9 +197,10 @@ def extract_with_ocr(
 
     for page in ocr_response.pages:
         page_index = getattr(page, "index", 0)
-        raw_text += page.markdown + "\n\n"
+        markdown = inline_tables(page)
+        raw_text += markdown + "\n\n"
         pages_list.append({
-            "markdown": page.markdown,
+            "markdown": markdown,
             "index": page_index
         })
         # Extract confidence score if available

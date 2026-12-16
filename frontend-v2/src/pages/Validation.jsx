@@ -465,7 +465,10 @@ function ReviewCard({ doc, onAction }) {
     }
   };
 
-  const isDuplicateWait = doc.message?.toLowerCase().includes('duplicate');
+  // The duplicate gate's message is always "Duplicate detected. …" (workflow.py).
+  // Matching "duplicate" anywhere misfired on validation warnings such as
+  // "…should not be duplicated here", sending an override to the review gate.
+  const isDuplicateWait = (doc.message || '').trim().toLowerCase().startsWith('duplicate detected');
   const validationIssues = parseValidationMessage(doc.message);
 
   const handleSaveAndApprove = () => {

@@ -24,6 +24,7 @@ from platform_core.adapters.resilient_mistral import get_mistral_client
 from pydantic import BaseModel, Field
 
 from config import settings
+from utils.file_handler import ocr_document
 
 logger = logging.getLogger(__name__)
 
@@ -245,7 +246,7 @@ def _locate_kyc_bboxes(
 
     try:
         response = client.chat.complete(
-            model="pixtral-large-latest",
+            model=settings.LLM_VISION_MODEL,  # pixtral-large-latest is retired / absent on dedicated deployments
             messages=[
                 {
                     "role": "user",
@@ -429,11 +430,8 @@ def extract_signature_and_photo(
     logger.info(f"[Document {document_id}] KYC Path 2: Running Mistral OCR 4 Block Extraction...")
     try:
         ocr_response = client.ocr.process(
-            model="mistral-ocr-latest",
-            document={
-                "type": "document_url",
-                "document_url": resolved_url
-            },
+            model=settings.OCR_MODEL,
+            document=ocr_document(resolved_url),
             include_blocks=True,
             include_image_base64=True,
             bbox_annotation_format=_schema(BboxAnnotation)
@@ -546,11 +544,8 @@ def extract_signature_and_photo(
 
     try:
         ocr_response = client.ocr.process(
-            model="mistral-ocr-latest",
-            document={
-                "type": "document_url",
-                "document_url": resolved_url
-            },
+            model=settings.OCR_MODEL,
+            document=ocr_document(resolved_url),
             include_image_base64=False,
             document_annotation_format=_schema(DocumentSignatureAnnotation),
         )
@@ -584,7 +579,7 @@ def extract_signature_and_photo(
         )
 
     # ── Pass 2: Pixtral-Large for pixel-precise bboxes ───────────────────
-    logger.info(f"[Document {document_id}] KYC Pass 2: Calling pixtral-large-latest...")
+    logger.info(f"[Document {document_id}] KYC Pass 2: Calling {settings.LLM_VISION_MODEL}...")
 
     # Build landmark strings from OCR bboxes
     landmarks = []

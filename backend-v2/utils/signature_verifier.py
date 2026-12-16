@@ -13,7 +13,7 @@ After both finish, a Mistral Judge Agent receives both outputs and returns a fin
 Adapted from the standalone advanced_latest_signature_verifier.py shared by the team.
 
 Requires:
-    - MISTRAL_API_KEY environment variable
+    - MISTRAL_DEV_API_KEY environment variable
     - pip install mistralai torch torchvision transformers opencv-python-headless pillow scikit-image numpy
 """
 
